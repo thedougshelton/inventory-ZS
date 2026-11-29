@@ -460,6 +460,64 @@
     .status.success { color: var(--success); background: var(--greenSoft); }
     .status.error { color: var(--danger); background: var(--redSoft); }
     .status.warning { color: var(--warning); background: var(--yellowSoft); }
+
+    .pending-scans {
+      margin-top: 12px;
+      padding: 12px;
+      border: 1px solid var(--warning);
+      border-radius: 14px;
+      background: var(--yellowSoft);
+    }
+
+    .pending-scans[hidden] { display: none; }
+
+    .pending-scans-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px 12px;
+    }
+
+    .pending-scans-heading h3 { margin: 0; }
+
+    .pending-scans-summary { color: var(--warning); font-size: 13px; }
+
+    .pending-scans-list {
+      display: grid;
+      gap: 6px;
+      max-height: 15rem;
+      margin: 8px 0;
+      padding: 2px;
+      overflow: auto;
+      list-style: none;
+    }
+
+    .pending-scan {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--card);
+    }
+
+    .pending-scan-details {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .pending-scans button, .pending-restore-button { min-height: 44px; }
+    .pending-restore-button:not([hidden]) { margin-top: 10px; }
+
+    @media (max-width: 340px) {
+      .pending-scan { grid-template-columns: minmax(0, 1fr); }
+      .pending-scans > button { width: 100%; }
+    }
     .status.info { color: var(--info); background: var(--blueSoft); }
 
     .list-head {
@@ -1345,6 +1403,20 @@
       <span id="entryModeCloudSaveBadge" class="badge warning cloud-save-indicator">Unsaved Changes</span>
     </div>
 
+    <section id="cloudReviewPanel" class="pending-scans" aria-labelledby="cloudReviewTitle" hidden>
+      <div class="pending-scans-heading">
+        <h3 id="cloudReviewTitle" tabindex="-1">Compare Cloud Backup</h3>
+        <button id="closeCloudReviewBtn" type="button">Close</button>
+      </div>
+      <p id="cloudReviewSummary" class="status info" role="status"></p>
+      <div class="actions two">
+        <button id="downloadCloudDeviceBtn" type="button">Download Device Copy</button>
+        <button id="downloadCloudBackupBtn" type="button">Download Cloud Copy</button>
+        <button id="useCloudBackupBtn" type="button">Use Cloud Copy On This Device</button>
+        <button id="replaceCloudBackupBtn" type="button">Save Device Copy To Cloud</button>
+      </div>
+    </section>
+
     <section class="card secondary-section">
       <div class="list-head">
         <h2>INVENTORY AUDIT</h2>
@@ -1449,6 +1521,14 @@
         <button id="addBtn" class="primary" type="submit">Enter</button>
       </form>
       <div id="status" class="status" role="status" aria-live="polite">Ready for first container/item.</div>
+      <section id="pendingScansPanel" class="pending-scans" aria-labelledby="pendingScansTitle" hidden>
+        <div class="pending-scans-heading">
+          <h3 id="pendingScansTitle" tabindex="-1">Pending Scans</h3>
+          <span id="pendingScansSummary" class="pending-scans-summary" role="status"></span>
+        </div>
+        <ul id="pendingScansList" class="pending-scans-list"></ul>
+        <button id="downloadPendingBackupBtn" type="button">Download Backup</button>
+      </section>
       <button id="toggleContainerKeyboardBtn" class="keyboard-toggle" type="button" aria-expanded="false" aria-controls="containerKeyboard">Show Keyboard</button>
       <div id="containerKeyboard" class="container-keyboard" aria-label="Container/Item number keyboard" hidden></div>
       <div class="unit-photo-panel">
@@ -1477,6 +1557,7 @@
         <summary>Inventory Backup and Restore</summary>
         <p class="help">Use a JSON backup to keep uploaded inventory and photos.</p>
         <button id="downloadAuditBackupBtn" type="button">Download JSON Backup</button>
+        <button id="downloadPriorDeviceBackupBtn" type="button" hidden>Download Previous Device Copy</button>
         <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-controls="backupFileInput">
           <strong>Drop backup file here</strong>
           <span class="small">OR CLICK TO CHOOSE JSON, TXT, CSV, OR XLSX</span>
@@ -1499,6 +1580,7 @@
             <div class="preview-metric"><div class="label">Warnings</div><strong id="previewWarningCount">0</strong></div>
           </div>
           <div id="importWarningList" class="warning-list"></div>
+          <button id="restorePendingScansBtn" type="button" class="pending-restore-button" hidden>Restore Pending Scans Only</button>
           <div class="actions three">
             <button id="applyImportBtn" class="primary" type="button">Apply Import</button>
             <button id="downloadBeforeImportBtn" type="button">Save Current To Cloud</button>
@@ -1665,6 +1747,290 @@
   </main>
 
   <script>
+  (() => {
+    "use strict";
+
+    const DATABASE = "zippy-shell-inventory";
+    const HEADS = "auditHeads";
+    const SNAPSHOTS = "auditSnapshots";
+    const CHANGES = "auditChanges";
+    const DRAFTS = "scanDrafts";
+    let databasePromise;
+
+    function storageError(code, message) {
+      return Object.assign(new Error(message), { code });
+    }
+
+    function browserError(error) {
+      if (error?.name === "QuotaExceededError") {
+        return storageError("quota", "This device has run out of space for inventory data.");
+      }
+      return storageError("unavailable", "The browser inventory database is unavailable.");
+    }
+
+    function openDatabase() {
+      if (!databasePromise) {
+        databasePromise = new Promise((resolve, reject) => {
+          let blocked = false;
+          const request = indexedDB.open(DATABASE, 1);
+          request.onupgradeneeded = () => {
+            const database = request.result;
+            for (const store of [HEADS, SNAPSHOTS, CHANGES, DRAFTS]) {
+              database.createObjectStore(store);
+            }
+          };
+          request.onsuccess = () => {
+            const database = request.result;
+            if (blocked) {
+              database.close();
+              return;
+            }
+            database.onversionchange = () => {
+              database.close();
+              databasePromise = undefined;
+            };
+            database.onclose = () => { databasePromise = undefined; };
+            resolve(database);
+          };
+          request.onerror = () => reject(request.error);
+          request.onblocked = () => {
+            blocked = true;
+            reject(storageError("unavailable", "Another tab is blocking the inventory database upgrade."));
+          };
+        }).catch(error => {
+          databasePromise = undefined;
+          throw error?.code === "unavailable" ? error : browserError(error);
+        });
+      }
+      return databasePromise;
+    }
+
+    function beginTransaction(database, stores, mode) {
+      if (mode !== "readwrite") return database.transaction(stores, mode);
+      try {
+        return database.transaction(stores, mode, { durability: "strict" });
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        return database.transaction(stores, mode);
+      }
+    }
+
+    async function transact(stores, mode, start) {
+      const database = await openDatabase();
+      return new Promise((resolve, reject) => {
+        let transaction;
+        try {
+          transaction = beginTransaction(database, stores, mode);
+        } catch (error) {
+          reject(browserError(error));
+          return;
+        }
+
+        let result;
+        let failure;
+        transaction.oncomplete = () => resolve(result);
+        transaction.onabort = () => reject(failure || browserError(transaction.error));
+        const run = callback => {
+          try {
+            callback();
+          } catch (error) {
+            failure = typeof error?.code === "string" ? error : browserError(error);
+            transaction.abort();
+          }
+        };
+        const read = (store, key, callback) => {
+          const request = transaction.objectStore(store).get(key);
+          request.onsuccess = () => run(() => callback(request.result));
+        };
+        const readAll = (store, range, callback) => {
+          const request = transaction.objectStore(store).getAll(range);
+          request.onsuccess = () => run(() => callback(request.result));
+        };
+        run(() => start({
+          read,
+          readAll,
+          write: (store, key, value) => transaction.objectStore(store).put(value, key),
+          remove: (store, key) => transaction.objectStore(store).delete(key),
+          finish: value => { result = value; }
+        }));
+      });
+    }
+
+    function isRecord(value) {
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+
+    function hasOwn(record, key) {
+      return Object.prototype.hasOwnProperty.call(record, key);
+    }
+
+    function isMetadataChange(changes) {
+      return isRecord(changes) && !hasOwn(changes, "active") && !hasOwn(changes, "deleted") && !hasOwn(changes, "__proto__");
+    }
+
+    function readRows(raw) {
+      if (raw === null) return [];
+      if (typeof raw === "string") {
+        try {
+          const rows = JSON.parse(raw);
+          if (Array.isArray(rows) && rows.every(isRecord)) return rows;
+        } catch {
+          // The original text stays in the snapshot for recovery.
+        }
+      }
+      throw storageError("invalid", "Stored inventory data needs recovery before saving.");
+    }
+
+    function hasInvalidRows(state) {
+      if (!isRecord(state)) return true;
+      try {
+        readRows(state.active);
+        readRows(state.deleted);
+        return false;
+      } catch {
+        return true;
+      }
+    }
+
+    function changeRange(presetKey) {
+      return IDBKeyRange.bound([presetKey, 0], [presetKey, Number.MAX_SAFE_INTEGER]);
+    }
+
+    function draftRange(presetKey) {
+      return IDBKeyRange.bound([presetKey], [presetKey, []], false, true);
+    }
+
+    function checkHead(head) {
+      if (!head || !Number.isSafeInteger(head.revision) || !Number.isSafeInteger(head.baseRevision) ||
+          head.baseRevision < 0 || head.revision < head.baseRevision) {
+        throw storageError("invalid", "The browser inventory database could not read the saved audit revision.");
+      }
+    }
+
+    function nextRevision(head, expectedRevision) {
+      checkHead(head);
+      if (head.revision !== expectedRevision) {
+        throw storageError("conflict", "Another tab saved this audit. Reopen the newer copy before saving.");
+      }
+      if (head.invalid || head.revision === Number.MAX_SAFE_INTEGER) {
+        throw storageError("invalid", "Stored inventory data needs recovery before saving.");
+      }
+      return head.revision + 1;
+    }
+
+    function load(presetKey, legacyState) {
+      const canSeed = legacyState !== undefined && legacyState !== null;
+      return transact([HEADS, SNAPSHOTS, CHANGES], canSeed ? "readwrite" : "readonly", tx => {
+        tx.read(HEADS, presetKey, head => {
+          if (head === undefined) {
+            if (!canSeed) {
+              tx.finish(null);
+              return;
+            }
+            if (!isRecord(legacyState)) throw storageError("invalid", "The old inventory snapshot could not be read.");
+            tx.write(HEADS, presetKey, {
+              revision: 0,
+              baseRevision: 0,
+              locked: legacyState.locked === true,
+              invalid: hasInvalidRows(legacyState)
+            });
+            tx.write(SNAPSHOTS, presetKey, legacyState);
+            tx.finish({ revision: 0, state: legacyState });
+            return;
+          }
+          checkHead(head);
+          tx.read(SNAPSHOTS, presetKey, snapshot => {
+            if (!isRecord(snapshot)) throw storageError("invalid", "The saved inventory snapshot is missing.");
+            tx.readAll(CHANGES, changeRange(presetKey), changes => {
+              if (changes.length !== head.revision - head.baseRevision ||
+                  changes.some((change, index) => change?.revision !== head.baseRevision + index + 1)) {
+                throw storageError("invalid", "Part of the stored inventory history could not be read.");
+              }
+              const state = { ...snapshot };
+              let activeRows;
+              for (const change of changes) {
+                if (!isMetadataChange(change.changes) || (change.entry !== null && !isRecord(change.entry))) {
+                  throw storageError("invalid", "Part of the stored inventory history could not be read.");
+                }
+                Object.assign(state, change.changes);
+                if (change.entry) {
+                  activeRows ||= readRows(state.active);
+                  activeRows.push(change.entry);
+                }
+              }
+              if (activeRows) state.active = JSON.stringify(activeRows);
+              tx.finish({ revision: head.revision, state });
+            });
+          });
+        });
+      });
+    }
+
+    function save(presetKey, expectedRevision, state) {
+      if (hasInvalidRows(state)) {
+        return Promise.reject(storageError("invalid", "The new inventory snapshot could not be saved."));
+      }
+      return transact([HEADS, SNAPSHOTS, CHANGES], "readwrite", tx => {
+        tx.read(HEADS, presetKey, head => {
+          const revision = nextRevision(head, expectedRevision);
+          tx.write(HEADS, presetKey, { revision, baseRevision: revision, locked: state.locked === true, invalid: false });
+          tx.write(SNAPSHOTS, presetKey, state);
+          // The snapshot and its absorbed changes switch together.
+          tx.remove(CHANGES, changeRange(presetKey));
+          tx.finish({ revision, state });
+        });
+      });
+    }
+
+    function storeChange(presetKey, expectedRevision, entry, changes, draftId) {
+      if (!isMetadataChange(changes) || (draftId !== undefined && !validDraftId(draftId))) {
+        return Promise.reject(storageError("invalid", "The inventory change could not be recorded."));
+      }
+      const stores = draftId === undefined ? [HEADS, CHANGES] : [HEADS, CHANGES, DRAFTS];
+      return transact(stores, "readwrite", tx => {
+        tx.read(HEADS, presetKey, head => {
+          const revision = nextRevision(head, expectedRevision);
+          if (entry && head.locked) throw storageError("locked", "This audit is locked for editing.");
+          const locked = hasOwn(changes, "locked") ? changes.locked === true : head.locked;
+          tx.write(HEADS, presetKey, { ...head, revision, locked });
+          tx.write(CHANGES, [presetKey, revision], { revision, entry, changes });
+          if (draftId !== undefined) tx.remove(DRAFTS, [presetKey, draftId]);
+          tx.finish({ revision });
+        });
+      });
+    }
+
+    function append(presetKey, expectedRevision, entry, changes = {}, draftId) {
+      if (!isRecord(entry)) return Promise.reject(storageError("invalid", "The scan could not be recorded."));
+      return storeChange(presetKey, expectedRevision, entry, changes, draftId);
+    }
+
+    function update(presetKey, expectedRevision, changes) {
+      return storeChange(presetKey, expectedRevision, null, changes);
+    }
+
+    function loadDrafts(presetKey) {
+      return transact([DRAFTS], "readonly", tx => tx.readAll(DRAFTS, draftRange(presetKey), tx.finish));
+    }
+
+    function validDraftId(id) {
+      return typeof id === "string" && id.length > 0;
+    }
+
+    function putDraft(presetKey, id, value) {
+      if (!validDraftId(id)) return Promise.reject(storageError("invalid", "The scan draft identifier is invalid."));
+      return transact([DRAFTS], "readwrite", tx => tx.write(DRAFTS, [presetKey, id], { id, value }));
+    }
+
+    function removeDraft(presetKey, id) {
+      if (!validDraftId(id)) return Promise.reject(storageError("invalid", "The scan draft identifier is invalid."));
+      return transact([DRAFTS], "readwrite", tx => tx.remove(DRAFTS, [presetKey, id]));
+    }
+
+    globalThis.InventoryStorage = Object.freeze({ load, save, append, update, loadDrafts, putDraft, removeDraft });
+  })();
+  </script>
+  <script>
     const STORAGE_KEY = "zippy_shell_inventory_entries_v4";
     const STORAGE_KEY_PREFIX = "zippy_shell_inventory_entries_v4_";
     const OLD_KEYS = ["zippy_shell_inventory_entries_v3", "zippy_shell_inventory_entries_v2", "zippy_shell_inventory_entries_v1"];
@@ -1684,7 +2050,6 @@
     const LAST_SAVED_KEY = "zippy_shell_inventory_last_saved_v2";
     const LAST_SAVED_KEY_PREFIX = "zippy_shell_inventory_last_saved_v2_";
     const LAST_CLOUD_SAVED_KEY_PREFIX = "zippy_shell_inventory_last_cloud_saved_v1_";
-    const CLOUD_SAVE_SIGNATURE_KEY_PREFIX = "zippy_shell_inventory_cloud_save_signature_v1_";
     const FINAL_EXPORT_SIGNATURE_KEY = "zippy_shell_inventory_final_export_signature_v1";
     const FINAL_EXPORT_SIGNATURE_KEY_PREFIX = "zippy_shell_inventory_final_export_signature_v1_";
     const EDIT_LOCKED_KEY = "zippy_shell_inventory_edit_locked_v1";
@@ -1697,7 +2062,6 @@
     const CLOUD_URL_KEY = "zippy_shell_inventory_cloud_url_v1";
     const CLOUD_ANON_KEY = "zippy_shell_inventory_cloud_anon_key_v1";
     const CLOUD_SYNC_NAME_KEY = "zippy_shell_inventory_cloud_sync_name_v1";
-    const CLOUD_TABLE = "inventory_pr_cloud";
     const DEFAULT_CLOUD_URL = "https://yxrqclpcggymogksaksx.supabase.co";
     const DEFAULT_CLOUD_PUBLISHABLE_KEY = "sb_publishable_0DGNrasYAczpaQS95MFJcg_GUVLej-Z";
     const DEFAULT_CLOUD_SYNC_NAME = "ZIPPY_SHELL_WAREHOUSE_AUDIT";
@@ -1756,10 +2120,27 @@
     const addBtn = document.getElementById("addBtn");
     const finalExportBtn = document.getElementById("finalExportBtn");
     const saveCloudBtn = document.getElementById("saveCloudBtn");
+    const cloudReviewPanel = document.getElementById("cloudReviewPanel");
+    const cloudReviewTitle = document.getElementById("cloudReviewTitle");
+    const cloudReviewSummary = document.getElementById("cloudReviewSummary");
+    const closeCloudReviewBtn = document.getElementById("closeCloudReviewBtn");
+    const downloadCloudDeviceBtn = document.getElementById("downloadCloudDeviceBtn");
+    const downloadCloudBackupBtn = document.getElementById("downloadCloudBackupBtn");
+    const useCloudBackupBtn = document.getElementById("useCloudBackupBtn");
+    const replaceCloudBackupBtn = document.getElementById("replaceCloudBackupBtn");
     const saveCloudEntryModeBtn = document.getElementById("saveCloudEntryModeBtn");
     const unlockBtn = document.getElementById("unlockBtn");
     const importPanel = document.getElementById("importPanel");
     const downloadAuditBackupBtn = document.getElementById("downloadAuditBackupBtn");
+    const downloadPriorDeviceBackupBtn = document.getElementById("downloadPriorDeviceBackupBtn");
+    const pendingScansPanel = document.getElementById("pendingScansPanel");
+    const pendingScansTitle = document.getElementById("pendingScansTitle");
+    const pendingScansSummary = document.getElementById("pendingScansSummary");
+    const pendingScansList = document.getElementById("pendingScansList");
+    const downloadPendingBackupBtn = document.getElementById("downloadPendingBackupBtn");
+    const restorePendingScansBtn = document.getElementById("restorePendingScansBtn");
+    const pendingScanRetryKeys = new Set();
+    let displayedPendingScanState = "";
     const entryModeBtn = document.getElementById("entryModeBtn");
 
     const backupFileInput = document.getElementById("backupFileInput");
@@ -1843,7 +2224,13 @@
     const deletedEntriesDetails = document.getElementById("deletedEntriesDetails");
 
     let browserStorageBlocked = false;
-    let scanLockDatabase;
+    let auditStorageReady = false;
+    let auditStorageError = "";
+    let localAuditRevision = null;
+    let localWritePending = false;
+    let cloudRevision = { monthly: null, full: null };
+    let cloudReview = null;
+    let priorDeviceBackup = "";
     let scanPending = 0;
     let scanQueue = Promise.resolve();
     let submittedScanDraft = null;
@@ -1856,12 +2243,14 @@
     let storedEntryLists = decodeEntryLists(persistedEntryLists);
     let entries = storedEntryLists.active.records;
     let deletedEntries = storedEntryLists.deleted.records;
-    let occupiedMaster = loadOccupiedMaster();
+    let occupiedStoredRaw = readLegacyOccupiedMaster(activeCloudPresetKey);
+    let storedOccupied = decodeOccupiedMaster(occupiedStoredRaw);
+    let occupiedMaster = storedOccupied.list;
     let duplicateBlocks = loadDuplicateBlocks();
     let nextSequence = loadNextSequence();
     let lastSavedAt = loadLastSavedAt();
     let lastCloudSavedAt = loadLastCloudSavedAt();
-    let lastCloudSaveSignature = loadCloudSaveSignature();
+    let lastCloudSaveSignature = "";
     let finalExportSignature = loadFinalExportSignature();
     let editLocked = loadEditLocked();
     let editingSequence = null;
@@ -2103,15 +2492,23 @@
       };
     }
 
-    function loadOccupiedMaster() {
+    function readLegacyOccupiedMaster(presetKey) {
+      return firstLocalStorageValue([
+        occupiedMasterStorageKey(presetKey),
+        ...legacyKeysForPreset(presetKey, [MONTHLY_OCCUPIED_KEY])
+      ]);
+    }
+
+    function decodeOccupiedMaster(raw) {
+      if (raw === null) return { list: emptyOccupiedMaster(), invalid: false };
       try {
-        const presetKey = selectedCloudPresetKey();
-        const saved = readLocalItem(occupiedMasterStorageKey(presetKey));
-        const legacySaved = presetKey === "zippy_warehouse_audit" ? readLocalItem(MONTHLY_OCCUPIED_KEY) : null;
-        const parsed = JSON.parse(saved || legacySaved || "{}");
-        return cleanOccupiedMaster(parsed);
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { list: emptyOccupiedMaster(), invalid: true };
+        }
+        return { list: cleanOccupiedMaster(parsed), invalid: false };
       } catch {
-        return emptyOccupiedMaster();
+        return { list: emptyOccupiedMaster(), invalid: true };
       }
     }
 
@@ -2162,10 +2559,6 @@
 
     function loadLastCloudSavedAt(presetKey = selectedCloudPresetKey()) {
       return readLocalItem(auditStorageKey(LAST_CLOUD_SAVED_KEY_PREFIX, presetKey)) || "";
-    }
-
-    function loadCloudSaveSignature(presetKey = selectedCloudPresetKey()) {
-      return readLocalItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, presetKey)) || "";
     }
 
     function loadFinalExportSignature(presetKey = selectedCloudPresetKey()) {
@@ -2221,12 +2614,12 @@
     }
 
     function reportAuditStorageProblem() {
-      if (browserStorageBlocked) {
+      if (!auditStorageReady) {
         savedText.textContent = "Browser storage unavailable";
-        setStatus("Browser storage is unavailable. Use a browser that allows site data before scanning or editing.", "error");
+        setStatus(auditStorageError || "Opening saved inventory on this device. Please wait.", auditStorageError ? "error" : "info");
         return true;
       }
-      if (storedEntryLists.active.invalid || storedEntryLists.deleted.invalid) {
+      if (storedEntryLists.active.invalid || storedEntryLists.deleted.invalid || storedOccupied.invalid) {
         savedText.textContent = "Stored inventory needs recovery";
         setStatus("Some stored inventory could not be read. Download a JSON backup to keep the original data before making changes.", "error");
         return true;
@@ -2234,74 +2627,156 @@
       return false;
     }
 
-    function currentEntryStorage(presetKey) {
-      const current = readPersistedEntryLists(presetKey);
-      if (reportAuditStorageProblem()) return null;
-      if (current.some((value, index) => value !== persistedEntryLists[index])) {
+    function reportInventoryStorageError(error) {
+      if (error?.code === "conflict") {
         savedText.textContent = "Another tab saved a newer copy";
-        setStatus("Another tab changed this audit. Keep your draft and reopen the updated audit before continuing.", "error");
-        return null;
+        setStatus("Another tab changed this audit. Retry pending scans or download a backup of unsaved changes.", "error");
+      } else {
+        reportLocalSaveFailure();
       }
-      return current;
+      return false;
     }
 
-    function saveEntryLists(presetKey) {
-      const activeKey = auditStorageKey(STORAGE_KEY_PREFIX, presetKey);
-      const deletedKey = auditStorageKey(DELETED_KEY_PREFIX, presetKey);
+    function legacyAuditState(presetKey) {
+      const [active, deleted, locked] = readPersistedEntryLists(presetKey);
+      return {
+        active,
+        deleted,
+        locked,
+        occupied: readLegacyOccupiedMaster(presetKey),
+        nextSequence: loadNextSequence(presetKey, [], []),
+        duplicateBlocks: loadDuplicateBlocks(presetKey),
+        lastSavedAt: firstLocalStorageValue([
+          auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey),
+          ...legacyKeysForPreset(presetKey, [LAST_SAVED_KEY])
+        ]) || "",
+        lastCloudSavedAt: loadLastCloudSavedAt(presetKey),
+        finalExportSignature: loadFinalExportSignature(presetKey)
+      };
+    }
+
+    function adoptAuditState(record, presetKey = activeCloudPresetKey) {
+      const { state, revision } = record;
+      localAuditRevision = revision;
+      persistedEntryLists = [state.active, state.deleted, state.locked];
+      storedEntryLists = decodeEntryLists(persistedEntryLists);
+      entries = storedEntryLists.active.records;
+      deletedEntries = storedEntryLists.deleted.records;
+      occupiedStoredRaw = state.occupied ?? null;
+      storedOccupied = decodeOccupiedMaster(occupiedStoredRaw);
+      occupiedMaster = storedOccupied.list;
+      nextSequence = nextSequenceForEntries(state.nextSequence, entries, deletedEntries);
+      duplicateBlocks = Number(state.duplicateBlocks) || 0;
+      lastSavedAt = state.lastSavedAt || entries.at(-1)?.timestamp || "";
+      lastCloudSavedAt = state.lastCloudSavedAt || "";
+      lastCloudSaveSignature = state.lastCloudSaveSignature || "";
+      cloudRevision = state.cloudRevision || { monthly: null, full: null };
+      priorDeviceBackup = state.priorDeviceBackup || "";
+      editLocked = state.locked;
+      finalExportSignature = state.finalExportSignature || "";
+      entryListsNeedSaving = false;
+      sessionNameInput.value = readLocalItem(sessionNameStorageKey(presetKey)) ?? state.sessionName ?? loadSessionName(presetKey);
+      employeeInitialsInput.value = readLocalItem(employeeInitialsStorageKey(presetKey)) ?? state.employeeInitials ?? loadEmployeeInitials(presetKey);
+    }
+
+    async function openLocalAudit(presetKey) {
+      auditStorageReady = false;
+      auditStorageError = "";
+      render();
       try {
-        if (!currentEntryStorage(presetKey)) return false;
-        const previousActive = readLocalItem(activeKey);
-        if (reportAuditStorageProblem()) return false;
-        const activeJson = JSON.stringify(entries);
-        const deletedJson = JSON.stringify(deletedEntries);
-        if (!safeSetItem(activeKey, activeJson)) return false;
-        if (safeSetItem(deletedKey, deletedJson)) {
-          persistedEntryLists[0] = activeJson;
-          persistedEntryLists[1] = deletedJson;
-          return true;
+        let record = await InventoryStorage.load(presetKey);
+        if (!record) {
+          const legacy = legacyAuditState(presetKey);
+          if (!browserStorageBlocked) record = await InventoryStorage.load(presetKey, legacy);
         }
-
-        // Restore the previous active list when a move could not save both lists.
-        if (previousActive === null) safeRemoveItem(activeKey);
-        else safeSetItem(activeKey, previousActive);
-        return false;
+        if (!record) throw new Error("Legacy inventory is unavailable.");
+        const drafts = await InventoryStorage.loadDrafts(presetKey);
+        for (const [id, scan] of scansToRecover) {
+          if (scan.presetKey !== presetKey || drafts.some(draft => draft.id === id)) continue;
+          await InventoryStorage.putDraft(presetKey, id, scan);
+        }
+        for (const { id, value } of drafts) scansToRecover.set(id, value);
+        adoptAuditState(record, presetKey);
+        auditStorageReady = true;
+        return true;
       } catch {
-        return reportLocalSaveFailure();
+        auditStorageError = "This device could not open its inventory storage. Keep this page open or download a recovery backup before making changes.";
+        return false;
       }
     }
 
-    function saveEntries(presetKey = selectedCloudPresetKey()) {
-      entryListsNeedSaving = !saveEntryLists(presetKey);
-      if (entryListsNeedSaving) return false;
+    async function saveEntries(presetKey = selectedCloudPresetKey(), { replaceOccupied = false, metadata = {} } = {}) {
+      if (reportAuditStorageProblem() || localWritePending) return false;
+      localWritePending = true;
       const savedAt = new Date().toISOString();
-      const lockSaved = safeSetItem(auditStorageKey(EDIT_LOCKED_KEY_PREFIX, presetKey), editLocked ? "true" : "false");
-      if (lockSaved) persistedEntryLists[2] = editLocked;
-      const ok = [
-        lockSaved,
-        safeSetItem(auditStorageKey(DUPE_KEY_PREFIX, presetKey), String(duplicateBlocks)),
-        safeSetItem(auditStorageKey(NEXT_SEQUENCE_KEY_PREFIX, presetKey), String(nextSequence)),
-        saveSessionName(presetKey),
-        saveEmployeeInitials(presetKey),
-        safeSetItem(auditStorageKey(FINAL_EXPORT_SIGNATURE_KEY_PREFIX, presetKey), finalExportSignature)
-      ].every(Boolean) && safeSetItem(auditStorageKey(LAST_SAVED_KEY_PREFIX, presetKey), savedAt);
-      if (ok) lastSavedAt = savedAt;
-      if (ok && presetKey === "zippy_warehouse_audit") {
-        safeSetItem(STORAGE_KEY, JSON.stringify(entries));
-        safeSetItem(DELETED_KEY, JSON.stringify(deletedEntries));
-        safeSetItem(DUPE_KEY, String(duplicateBlocks));
-        safeSetItem(NEXT_SEQUENCE_KEY, String(nextSequence));
-        safeSetItem(LAST_SAVED_KEY, lastSavedAt);
-        safeSetItem(EDIT_LOCKED_KEY, editLocked ? "true" : "false");
-        safeSetItem(FINAL_EXPORT_SIGNATURE_KEY, finalExportSignature);
+      const state = {
+        active: JSON.stringify(entries),
+        deleted: JSON.stringify(deletedEntries),
+        locked: editLocked,
+        occupied: replaceOccupied ? JSON.stringify(occupiedMaster) : occupiedStoredRaw,
+        nextSequence,
+        duplicateBlocks,
+        lastSavedAt: savedAt,
+        lastCloudSavedAt,
+        lastCloudSaveSignature,
+        finalExportSignature,
+        cloudRevision,
+        priorDeviceBackup,
+        sessionName: sessionNameInput.value.trim(),
+        employeeInitials: employeeInitialsInput.value.trim(),
+        ...metadata
+      };
+      try {
+        const record = await InventoryStorage.save(presetKey, localAuditRevision, state);
+        localAuditRevision = record.revision;
+        cloudRevision = state.cloudRevision;
+        lastCloudSavedAt = state.lastCloudSavedAt;
+        lastCloudSaveSignature = state.lastCloudSaveSignature;
+        priorDeviceBackup = state.priorDeviceBackup;
+        occupiedStoredRaw = state.occupied;
+        storedOccupied = { list: occupiedMaster, invalid: false };
+        persistedEntryLists = [state.active, state.deleted, state.locked];
+        storedEntryLists = { active: { records: entries, invalid: false }, deleted: { records: deletedEntries, invalid: false } };
+        lastSavedAt = savedAt;
+        entryListsNeedSaving = false;
+        saveSessionName(presetKey);
+        saveEmployeeInitials(presetKey);
+        savedText.textContent = "Saved on this device";
+        return true;
+      } catch (error) {
+        entryListsNeedSaving = true;
+        return reportInventoryStorageError(error);
+      } finally {
+        localWritePending = false;
       }
-      if (ok) savedText.textContent = "Saved on this device";
-      return ok;
     }
 
-    function saveOccupiedMaster() {
+    async function updateLocalAudit(presetKey, changes) {
+      if (reportAuditStorageProblem() || localWritePending) return false;
+      localWritePending = true;
+      try {
+        const record = await InventoryStorage.update(presetKey, localAuditRevision, changes);
+        localAuditRevision = record.revision;
+        return true;
+      } catch (error) {
+        return reportInventoryStorageError(error);
+      } finally {
+        localWritePending = false;
+      }
+    }
+
+    async function saveOccupiedMaster() {
       const presetKey = selectedCloudPresetKey();
-      const ok = safeSetItem(occupiedMasterStorageKey(presetKey), JSON.stringify(occupiedMaster));
-      if (ok && presetKey === "zippy_warehouse_audit") safeSetItem(MONTHLY_OCCUPIED_KEY, JSON.stringify(occupiedMaster));
+      const occupied = JSON.stringify(occupiedMaster);
+      const ok = await updateLocalAudit(presetKey, {
+        occupied,
+        sessionName: sessionNameInput.value.trim(),
+        employeeInitials: employeeInitialsInput.value.trim()
+      });
+      if (ok) {
+        occupiedStoredRaw = occupied;
+        storedOccupied = { list: occupiedMaster, invalid: false };
+      }
       return ok;
     }
 
@@ -2446,50 +2921,6 @@
       return row.updated_at || (row.payload && (row.payload.cloudSavedAt || row.payload.syncedAt)) || "";
     }
 
-    function cloudRowUpdatedBy(row) {
-      if (!row) return "";
-      return row.updated_by || (row.payload && row.payload.employeeInitials) || "";
-    }
-
-    function cloudAuditEntryCount(row, key) {
-      if (!row || !row.payload || !Array.isArray(row.payload[key])) return 0;
-      return row.payload[key].length;
-    }
-
-    function cloudUploadedCount(row) {
-      const master = row && row.payload ? row.payload.occupiedMaster : null;
-      return master && Array.isArray(master.codes) ? master.codes.length : 0;
-    }
-
-    function cloudLoadPreviewText(settings, monthlyRow, fullRow) {
-      const hasCloudList = Boolean(monthlyRow && monthlyRow.payload && monthlyRow.payload.occupiedMaster);
-      const hasCloudAudit = Boolean(fullRow && fullRow.payload);
-      const monthlyUpdated = cloudRowTime(monthlyRow);
-      const fullUpdated = cloudRowTime(fullRow);
-      return [
-        "LOAD FROM CLOUD?",
-        "",
-        "SELECTED AUDIT: " + settings.label,
-        "",
-        "CLOUD UPLOADED DOCUMENT:",
-        hasCloudList ? "EXPECTED CONTAINERS: " + cloudUploadedCount(monthlyRow) : "NO UPLOADED DOCUMENT FOUND",
-        hasCloudList && monthlyUpdated ? "LAST CLOUD UPDATE: " + formatLocalTime(monthlyUpdated) : "",
-        hasCloudList && cloudRowUpdatedBy(monthlyRow) ? "UPDATED BY: " + cloudRowUpdatedBy(monthlyRow) : "",
-        "",
-        "CLOUD SCANNED AUDIT:",
-        hasCloudAudit ? "ACTIVE ENTRIES: " + cloudAuditEntryCount(fullRow, "entries") : "NO SCANNED AUDIT FOUND",
-        hasCloudAudit ? "DELETED ENTRIES: " + cloudAuditEntryCount(fullRow, "deletedEntries") : "",
-        hasCloudAudit && fullUpdated ? "LAST CLOUD UPDATE: " + formatLocalTime(fullUpdated) : "",
-        hasCloudAudit && cloudRowUpdatedBy(fullRow) ? "UPDATED BY: " + cloudRowUpdatedBy(fullRow) : "",
-        "",
-        "CURRENT DEVICE:",
-        "ACTIVE ENTRIES: " + entries.length,
-        "DELETED ENTRIES: " + deletedEntries.length,
-        "UPLOADED DOCUMENT EXPECTED: " + occupiedMaster.codes.length,
-        "",
-        "CONTINUE LOADING FROM CLOUD?"
-      ].filter(line => line !== "").join("\n");
-    }
 
     function updateUnitPhotoControls() {
       const latest = latestEntry();
@@ -2594,10 +3025,15 @@
           setStatus("Photo was not saved because the audit, entry, or editing lock changed.", "warning");
           return;
         }
+        await scanQueue;
+        if (!isCurrentPhotoTarget(target)) {
+          setStatus("Photo was not saved because the audit or entry changed.", "warning");
+          return;
+        }
         entry.photoDataUrl = photoDataUrl;
         entry.photoThumbDataUrl = photoThumbDataUrl;
         entry.photoTakenAt = new Date().toISOString();
-        const saveOk = saveEntries(presetKey);
+        const saveOk = await saveEntries(presetKey);
         setStatus(
           saveOk
             ? "Compressed photo saved for #" + entry.sequence + " " + entry.code + " (" + photoSizeKb(photoDataUrl) + " KB)."
@@ -2701,17 +3137,6 @@
       return cloudSaveSignature() !== lastCloudSaveSignature;
     }
 
-    function markCloudSaved(presetKey, signature, savedAt) {
-      if (selectedCloudPresetKey() === presetKey) {
-        lastCloudSavedAt = savedAt;
-        lastCloudSaveSignature = signature;
-      }
-      return [
-        safeSetItem(auditStorageKey(LAST_CLOUD_SAVED_KEY_PREFIX, presetKey), savedAt),
-        safeSetItem(auditStorageKey(CLOUD_SAVE_SIGNATURE_KEY_PREFIX, presetKey), signature)
-      ].every(Boolean);
-    }
-
     function hasFreshFinalExport() {
       return Boolean(finalExportSignature) && finalExportSignature === currentSignature();
     }
@@ -2724,6 +3149,10 @@
 
     function requireUnlocked(actionText) {
       if (reportAuditStorageProblem()) return true;
+      if (localWritePending) {
+        setStatus("Wait for the current inventory save to finish.", "warning");
+        return true;
+      }
       if (!editLocked) return false;
       setStatus("Editing is locked after final export. Unlock editing before you " + actionText + ".", "error");
       return true;
@@ -2782,34 +3211,6 @@
       }
     }
 
-    function runScanWithDatabaseLock(action) {
-      if (!scanLockDatabase) {
-        scanLockDatabase = new Promise((resolve, reject) => {
-          const request = indexedDB.open("zippy-shell-inventory-scan-lock", 1);
-          request.onupgradeneeded = () => request.result.createObjectStore("scans");
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-          request.onblocked = () => reject(new Error("The scan database is unavailable."));
-        });
-      }
-      return scanLockDatabase.then(database => new Promise((resolve, reject) => {
-        // A read/write transaction gives older browsers a cross-tab lock.
-        let result;
-        const transaction = database.transaction("scans", "readwrite");
-        const request = transaction.objectStore("scans").get("scan");
-        request.onsuccess = () => {
-          try {
-            result = action();
-          } catch (error) {
-            reject(error);
-          }
-        };
-        transaction.oncomplete = () => resolve(result);
-        transaction.onabort = () => reject(transaction.error);
-        transaction.onerror = () => reject(transaction.error);
-      }));
-    }
-
     function addEntry() {
       if (requireUnlocked("add another entry")) return;
       const presetKey = selectedCloudPresetKey();
@@ -2850,50 +3251,73 @@
       }
 
       const scan = { presetKey, code, customerName, size, condition, containerStatus, initials, notes };
-      const recoveryKey = JSON.stringify(scan);
-      scansToRecover.set(recoveryKey, scan);
-      saveScansToRecover();
       saveScanDraft(presetKey);
       submittedScanDraft = scan;
       input.focus();
       input.select();
+      return queueScan(scan);
+    }
+
+    function queueScan(scan, { refresh = false } = {}) {
+      const { presetKey } = scan;
+      const recoveryKey = JSON.stringify(scan);
+      scansToRecover.set(recoveryKey, scan);
+      saveScansToRecover();
+      const draftSaved = InventoryStorage.putDraft(presetKey, recoveryKey, scan).catch(() => false);
+      renderPendingScans();
       scanPending += 1;
       scanQueue = scanQueue.then(async () => {
         try {
-          const record = () => recordScan(scan);
-          const handled = navigator.locks?.request
-            ? await navigator.locks.request("zippy-shell-scan-" + presetKey, record)
-            : await runScanWithDatabaseLock(record);
+          await draftSaved;
+          if (refresh && !entryListsNeedSaving && selectedCloudPresetKey() === presetKey) {
+            const latest = await InventoryStorage.load(presetKey);
+            if (latest && latest.revision !== localAuditRevision) {
+              adoptAuditState(latest, presetKey);
+              dismissEntryActions();
+              render();
+            }
+          }
+          const handled = await recordScan(scan, recoveryKey, refresh);
           if (handled) {
             scansToRecover.delete(recoveryKey);
             saveScansToRecover();
           }
-        } catch {
-          reportLocalSaveFailure();
-          setStatus("The scan could not be saved safely. Download a JSON backup to recover pending scans.", "error");
+          return handled;
+        } catch (error) {
+          reportInventoryStorageError(error);
+          if (error?.code !== "conflict") {
+            setStatus("Scan not saved. Use Pending Scans to retry or download a backup.", "error");
+          }
+          return false;
         } finally {
           scanPending -= 1;
+          renderPendingScans();
         }
       });
       return scanQueue;
     }
 
-    function recordScan(scan) {
+    async function recordScan(scan, recoveryKey, retrying) {
       const { presetKey, code, customerName, size, condition, containerStatus, initials, notes } = scan;
       if (selectedCloudPresetKey() !== presetKey || requireUnlocked("add another entry")) return false;
       if (entryListsNeedSaving) {
         setStatus("This audit has changes that are only in this tab. Download a JSON backup before scanning again.", "warning");
         return false;
       }
-      const storage = currentEntryStorage(presetKey);
-      if (!storage) return false;
       const existing = entries.find(item => item.code === code);
       const deletedMatch = deletedEntries.find(item => item.code === code);
       if (existing || deletedMatch) {
-        const nextCount = loadDuplicateBlocks(presetKey) + 1;
-        if (safeSetItem(auditStorageKey(DUPE_KEY_PREFIX, presetKey), String(nextCount))) {
+        if (retrying && (!existing || existing.customerName !== customerName || existing.size !== size ||
+          existing.condition !== condition || existing.status !== containerStatus ||
+          existing.initials !== initials || existing.notes !== notes)) {
+          setStatus("A saved record already uses this code. The pending scan is available in your backup.", "warning");
+          return false;
+        }
+        const nextCount = duplicateBlocks + 1;
+        if (await updateLocalAudit(presetKey, { duplicateBlocks: nextCount })) {
           duplicateBlocks = nextCount;
         }
+        await InventoryStorage.removeDraft(presetKey, recoveryKey);
         setStatus(
           existing
             ? "Duplicate blocked: " + code + " is already active as entry #" + existing.sequence + "."
@@ -2932,16 +3356,13 @@
         photoThumbDataUrl: "",
         photoTakenAt: ""
       };
-      const storedRows = storage[0] === null ? [] : JSON.parse(storage[0]);
-      storedRows.push(entry);
-      const activeJson = JSON.stringify(storedRows);
-      if (!safeSetItem(auditStorageKey(STORAGE_KEY_PREFIX, presetKey), activeJson)) {
-        setStatus("Scan not saved. Browser storage is full or blocked. The previous records and this draft are still available.", "error");
-        if (normalizeCode(input.value) === code) input.select();
-        return false;
-      }
-      // Scanning appends to the stored active list without rewriting existing rows or deleted history.
-      persistedEntryLists[0] = activeJson;
+      const saved = await InventoryStorage.append(presetKey, localAuditRevision, entry, {
+        nextSequence: sequence + 1,
+        lastSavedAt: entry.timestamp,
+        sessionName: sessionNameInput.value.trim(),
+        employeeInitials: employeeInitialsInput.value.trim()
+      }, recoveryKey);
+      localAuditRevision = saved.revision;
       entries.push(entry);
       nextSequence = sequence + 1;
       lastSavedAt = entry.timestamp;
@@ -3043,8 +3464,8 @@
       deleteEntry(sequence);
     }
 
-    function deleteEntry(sequence) {
-      if (requireUnlocked("delete an entry")) return;
+    async function deleteEntry(sequence) {
+      if (requireFinishedScans() || requireUnlocked("delete an entry")) return;
 
       const index = entries.findIndex(item => item.sequence === sequence);
       if (index === -1) {
@@ -3054,7 +3475,7 @@
 
       const removed = entries.splice(index, 1)[0];
       logDeletedEntry(removed, "Deleted Individually");
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       setStatus(
         saveOk
           ? "Deleted #" + removed.sequence + " " + removed.code + ". It was added to Deleted Entries."
@@ -3065,8 +3486,8 @@
       input.focus();
     }
 
-    function restoreDeletedEntry(sequence) {
-      if (requireUnlocked("restore a deleted entry")) return;
+    async function restoreDeletedEntry(sequence) {
+      if (requireFinishedScans() || requireUnlocked("restore a deleted entry")) return;
 
       const index = deletedEntries.findIndex(item => Number(item.sequence) === Number(sequence));
       if (index === -1) {
@@ -3101,7 +3522,7 @@
 
       entries.sort((a, b) => Number(a.sequence) - Number(b.sequence));
       nextSequence = Math.max(nextSequence, loadNextSequence());
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       setStatus(
         saveOk
           ? "Restored #" + item.sequence + " " + item.code + " back to Active Entries."
@@ -3143,8 +3564,8 @@
       input.focus();
     }
 
-    function saveEdit() {
-      if (requireUnlocked("save an edit")) return;
+    async function saveEdit() {
+      if (requireFinishedScans() || requireUnlocked("save an edit")) return;
 
       if (editingSequence === null) {
         setStatus("No entry is selected for editing.", "warning");
@@ -3188,7 +3609,7 @@
       item.notes = normalizeUpperText(editNotes.value.trim());
       item.editedAt = new Date().toISOString();
 
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       setStatus(
         saveOk
           ? "Saved edit for #" + item.sequence + " " + item.code + "."
@@ -3199,8 +3620,8 @@
       render();
     }
 
-    function unlockEditing() {
-      if (reportAuditStorageProblem()) return;
+    async function unlockEditing() {
+      if (reportAuditStorageProblem() || localWritePending || requireFinishedScans()) return;
       if (!editLocked) {
         setStatus("Editing is already unlocked.", "info");
         input.focus();
@@ -3214,7 +3635,7 @@
       }
 
       editLocked = false;
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       setStatus(
         saveOk
           ? "Editing unlocked. Make another Final Export + Lock when finished."
@@ -3225,8 +3646,8 @@
       input.focus();
     }
 
-    function clearFinishedList() {
-      if (reportAuditStorageProblem()) return;
+    async function clearFinishedList() {
+      if (reportAuditStorageProblem() || localWritePending || requireFinishedScans()) return;
       if (!entries.length && !deletedEntries.length) {
         setStatus("The list is already empty.", "warning");
         finishConfirm.value = "";
@@ -3258,7 +3679,7 @@
       finishConfirm.value = "";
       finalExportSignature = "";
       editLocked = false;
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       render();
       setStatus(
         saveOk
@@ -3971,8 +4392,8 @@
       });
     }
 
-    function exportXlsx(finalLock) {
-      if (requireFinishedScans()) return;
+    async function exportXlsx(finalLock) {
+      if (requireFinishedScans() || localWritePending) return;
       if (!entries.length && !deletedEntries.length) {
         setStatus("No entries to export yet.", "warning");
         input.focus();
@@ -4040,10 +4461,10 @@
 
       let lockSaved = true;
       if (finalLock) {
-        lockSaved = markFinalExportedAndLocked();
+        lockSaved = await markFinalExportedAndLocked();
       }
 
-      const saveOk = saveEntries();
+      const saveOk = await saveEntries();
       render();
 
       setStatus(
@@ -4076,16 +4497,25 @@
       };
     }
 
-    function downloadAuditBackup() {
-      const filename = safeFilePart(sessionNameInput.value) + "_backup_" + dateStamp() + ".json";
+    function buildDeviceBackup() {
       const backup = buildFullAuditBackup();
       const unsavedScans = [...scansToRecover.values()].filter(scan => scan.presetKey === selectedCloudPresetKey());
       if (unsavedScans.length) backup.unsavedScanDrafts = unsavedScans;
-      if (storedEntryLists.active.invalid || storedEntryLists.deleted.invalid) {
-        backup.storedEntriesForRecovery = { active: persistedEntryLists[0], deleted: persistedEntryLists[1] };
+      if (storedEntryLists.active.invalid || storedEntryLists.deleted.invalid || storedOccupied.invalid) {
+        backup.storedEntriesForRecovery = { active: persistedEntryLists[0], deleted: persistedEntryLists[1], occupied: occupiedStoredRaw };
       }
-      downloadBlob(JSON.stringify(backup), filename, "application/json");
+      return backup;
+    }
+
+    function downloadAuditBackup() {
+      const filename = safeFilePart(sessionNameInput.value) + "_backup_" + dateStamp() + ".json";
+      downloadBlob(JSON.stringify(buildDeviceBackup()), filename, "application/json");
       setStatus("Inventory backup downloaded: " + filename + ".", "success");
+    }
+
+    function downloadPriorDeviceBackup() {
+      if (!priorDeviceBackup) return;
+      downloadBlob(priorDeviceBackup, "previous_device_backup_" + dateStamp() + ".json", "application/json");
     }
 
     function readFileAsText(file) {
@@ -4127,7 +4557,32 @@
       );
     }
 
-    function dataFromJsonBackup(data) {
+    function pendingScansFromBackup(value) {
+      if (value == null) return [];
+      if (!Array.isArray(value)) throw new Error("Pending scans in the backup must be a list.");
+
+      return value.map((draft, index) => {
+        const code = normalizeCode(draft?.code);
+        const size = CONTAINER_SIZES.find(option => option.toUpperCase() === String(draft?.size || "").trim().toUpperCase());
+        const condition = ["Good", "Bad"].find(option => option.toUpperCase() === String(draft?.condition || "").trim().toUpperCase());
+        const containerStatus = ["Built", "Flat"].find(option => option.toUpperCase() === String(draft?.containerStatus || "").trim().toUpperCase());
+        if (!isValid(code) || !size || !condition || !containerStatus ||
+          [draft.customerName, draft.initials, draft.notes].some(field => field != null && typeof field !== "string")) {
+          throw new Error("Pending scan " + (index + 1) + " in the backup has invalid details.");
+        }
+        return {
+          code,
+          customerName: normalizeUpperText(draft.customerName || "").trim(),
+          size,
+          condition,
+          containerStatus,
+          initials: normalizeInitials(draft.initials || ""),
+          notes: normalizeUpperText(draft.notes || "").trim()
+        };
+      });
+    }
+
+    function dataFromJsonBackup(data, includePendingScans = false) {
       if (!data || typeof data !== "object" || Array.isArray(data)) {
         throw new Error("Choose a valid inventory backup.");
       }
@@ -4157,6 +4612,7 @@
         editLocked: Boolean(data.editLocked),
         finalExportSignature: data.finalExportSignature || "",
         occupiedMaster: data.occupiedMaster ? loadTransferOccupiedMaster(data.occupiedMaster) : null,
+        pendingScanDrafts: includePendingScans ? pendingScansFromBackup(data.unsavedScanDrafts) : [],
         entries: (data.entries || []).map((item, index) => normalizeEntry(item || {}, index + 1)),
         deletedEntries: (data.deletedEntries || []).map((item, index) => normalizeDeleted(item || {}, index + 1))
       };
@@ -4560,7 +5016,7 @@
           items,
           rawRows
         };
-        const saved = saveOccupiedMaster();
+        const saved = await saveOccupiedMaster();
         if (!saved) occupiedMaster = previousMaster;
         occupiedFileInput.value = "";
         render();
@@ -4574,7 +5030,7 @@
       }
     }
 
-    function clearOccupiedList() {
+    async function clearOccupiedList() {
       if (requireUnlocked("remove an inventory document")) return;
       if (!occupiedMaster.codes.length) {
         setStatus("No uploaded document is loaded.", "info");
@@ -4587,7 +5043,7 @@
       occupiedImportRequest += 1;
       const previousMaster = occupiedMaster;
       occupiedMaster = emptyOccupiedMaster();
-      const saved = saveOccupiedMaster();
+      const saved = await saveOccupiedMaster();
       if (!saved) occupiedMaster = previousMaster;
       occupiedFileInput.value = "";
       render();
@@ -4690,10 +5146,10 @@
       return ok;
     }
 
-    function switchCloudPreset() {
-      if (scanPending) {
+    async function switchCloudPreset() {
+      if (scanPending || localWritePending || cloudOperationInProgress || (!auditStorageReady && !auditStorageError)) {
         cloudPresetSelect.value = activeCloudPresetKey;
-        setStatus("Wait for the current scan to finish before switching audits.", "warning");
+        setStatus("Wait for the current inventory operation to finish before switching audits.", "warning");
         return;
       }
       if (entryListsNeedSaving) {
@@ -4704,25 +5160,23 @@
       occupiedImportRequest += 1;
       resetImportPreview();
       saveScanDraft(activeCloudPresetKey);
+      const previousKey = activeCloudPresetKey;
+      const previousReady = auditStorageReady;
       submittedScanDraft = null;
-      activeCloudPresetKey = selectedCloudPresetKey();
-      persistedEntryLists = readPersistedEntryLists(activeCloudPresetKey);
+      const nextKey = selectedCloudPresetKey();
+      if (!await openLocalAudit(nextKey)) {
+        const error = auditStorageError;
+        cloudPresetSelect.value = previousKey;
+        auditStorageReady = previousReady;
+        render();
+        setStatus(error, "error");
+        return;
+      }
+      activeCloudPresetKey = nextKey;
       const settings = cloudSettings();
       saveCloudSettings();
-      storedEntryLists = decodeEntryLists(persistedEntryLists);
-      entries = storedEntryLists.active.records;
-      deletedEntries = storedEntryLists.deleted.records;
-      occupiedMaster = loadOccupiedMaster();
-      duplicateBlocks = loadDuplicateBlocks(activeCloudPresetKey);
-      nextSequence = loadNextSequence(activeCloudPresetKey, entries, deletedEntries);
-      lastSavedAt = loadLastSavedAt(activeCloudPresetKey);
-      lastCloudSavedAt = loadLastCloudSavedAt(activeCloudPresetKey);
-      lastCloudSaveSignature = loadCloudSaveSignature(activeCloudPresetKey);
-      finalExportSignature = loadFinalExportSignature(activeCloudPresetKey);
-      editLocked = loadEditLocked(activeCloudPresetKey);
+      clearCloudReview();
       dismissEntryActions();
-      sessionNameInput.value = loadSessionName(activeCloudPresetKey);
-      employeeInitialsInput.value = loadEmployeeInitials(activeCloudPresetKey);
       applyEntryFormState(activeCloudPresetKey);
       input.value = "";
       customerNameInput.value = "";
@@ -4774,7 +5228,10 @@
 
       if (!response.ok) {
         const detail = data && data.message ? data.message : text || response.statusText;
-        throw new Error(detail);
+        const error = new Error(detail);
+        error.status = response.status;
+        error.code = data?.code;
+        throw error;
       }
 
       return data;
@@ -4785,11 +5242,109 @@
       saveCloudBtn.disabled = inProgress;
       saveCloudEntryModeBtn.disabled = inProgress;
       loadCloudCombinedBtn.disabled = inProgress;
+      renderCloudReview();
     }
 
-    async function saveAllToCloud() {
-      if (reportAuditStorageProblem() || requireFinishedScans()) return;
-      if (cloudOperationInProgress) return;
+    function isCloudRevision(value) {
+      return value && ["monthly", "full"].every(key =>
+        value[key] === null || (typeof value[key] === "string" && value[key].length > 0)
+      );
+    }
+
+    async function readCloudSnapshot(settings) {
+      const snapshot = await supabaseRequest(settings, "rpc/read_zippy_inventory_audit", {
+        method: "POST",
+        body: JSON.stringify({ p_sync_key: settings.syncName })
+      });
+      if (!Array.isArray(snapshot?.rows) || !isCloudRevision(snapshot.revision)) {
+        throw new Error("The cloud returned an invalid inventory backup.");
+      }
+      return snapshot;
+    }
+
+    function cloudFailureMessage(error) {
+      if (error?.code === "PGRST202" || error?.code === "42883") {
+        return "Cloud backup versioning is not available yet. Your device data is still available in JSON Backup.";
+      }
+      return error.message;
+    }
+
+    function unpackCloudBackup(settings, snapshot) {
+      const monthly = snapshot.rows.find(row => row.sync_key === settings.syncName && row.payload?.occupiedMaster);
+      const full = snapshot.rows.find(row => row.sync_key === fullAuditCloudSyncName(settings) && row.payload);
+      if (!monthly && !full) return null;
+      const data = full ? dataFromJsonBackup(full.payload) : null;
+      if (data && (data.transferType || invalidImportedEntries(data).length ||
+        duplicateCodes(allImportedEntries(data)).length || hasInvalidImportedSequences(data))) {
+        throw new Error("The cloud backup contains invalid or duplicate inventory entries.");
+      }
+      const fullList = data?.occupiedMaster;
+      const monthlyNewer = monthly && Date.parse(cloudRowTime(monthly)) > Date.parse(cloudRowTime(full));
+      const useMonthly = monthly && (!fullList || monthlyNewer);
+      const list = useMonthly ? loadTransferOccupiedMaster(monthly.payload.occupiedMaster) : fullList || null;
+      const times = [cloudRowTime(monthly), cloudRowTime(full)].filter(Boolean).sort();
+      return {
+        data, list, savedAt: times.at(-1) || "", revision: snapshot.revision, presetKey: settings.key,
+        fullPayload: full?.payload, monthlyPayload: monthly?.payload
+      };
+    }
+
+    function renderCloudReview() {
+      cloudReviewPanel.hidden = !cloudReview || cloudReview.presetKey !== selectedCloudPresetKey();
+      if (cloudReviewPanel.hidden) return;
+      const { data, list, savedAt } = cloudReview;
+      const cloudCodes = new Set(data?.entries.map(entry => entry.code) || []);
+      const deviceCodes = new Set(entries.map(entry => entry.code));
+      const uniqueTo = (first, second) => [...first].filter(code => !second.has(code));
+      const deviceOnly = uniqueTo(deviceCodes, cloudCodes);
+      const cloudOnly = uniqueTo(cloudCodes, deviceCodes);
+      const preview = codes => codes.slice(0, 4).join(", ") + (codes.length > 4 ? "…" : "");
+      cloudReviewSummary.textContent =
+        "Device: " + entries.length + " active, " + deletedEntries.length + " deleted, " + occupiedMaster.codes.length + " expected." +
+        " Cloud: " + (data?.entries.length || 0) + " active, " + (data?.deletedEntries.length || 0) + " deleted, " +
+        (list?.codes.length || 0) + " expected." + (savedAt ? " Cloud saved " + formatLocalTime(savedAt) + "." : "") +
+        (deviceOnly.length ? " Device only: " + preview(deviceOnly) + "." : "") +
+        (cloudOnly.length ? " Cloud only: " + preview(cloudOnly) + "." : "");
+      downloadCloudBackupBtn.disabled = !data && !list;
+      useCloudBackupBtn.disabled = cloudOperationInProgress || (!data && !list);
+      replaceCloudBackupBtn.disabled = cloudOperationInProgress;
+    }
+
+    function clearCloudReview() {
+      cloudReview = null;
+      renderCloudReview();
+    }
+
+    function showCloudReview(backup, conflict) {
+      cloudReview = backup;
+      renderCloudReview();
+      const message = conflict
+        ? "The cloud backup changed. Compare the device and cloud copies before choosing what to keep."
+        : "Review the cloud and device copies before choosing what to keep.";
+      setCloudStatus(message, conflict ? "warning" : "info");
+      setStatus(message, conflict ? "warning" : "info");
+      cloudReviewTitle.focus();
+      cloudReviewPanel.scrollIntoView({ block: "nearest" });
+    }
+
+    function downloadReviewedCloudBackup() {
+      if (!cloudReview || cloudReview.presetKey !== selectedCloudPresetKey()) return;
+      const { fullPayload, monthlyPayload, list } = cloudReview;
+      if (!fullPayload && !list) return;
+      const backup = fullPayload ? { ...fullPayload, occupiedMaster: list } : {
+        ...monthlyPayload,
+        transferType: "monthlyOccupiedSetup",
+        occupiedMaster: list
+      };
+      downloadBlob(JSON.stringify(backup), "cloud_backup_" + dateStamp() + ".json", "application/json");
+    }
+
+    async function saveAllToCloud(expectedRevision = cloudRevision) {
+      if (reportAuditStorageProblem() || localWritePending || requireFinishedScans() || cloudOperationInProgress) return;
+      if (entryListsNeedSaving) {
+        setStatus("Download a device backup and reload before uploading changes that are only in this tab.", "warning");
+        return;
+      }
       const settings = requireCloudSettings();
       if (!settings) return;
       if (!occupiedMaster.codes.length && !entries.length && !deletedEntries.length) {
@@ -4805,14 +5360,13 @@
       const entryCount = backup.entries.length;
       const savedAt = new Date().toISOString();
       const updatedBy = backup.employeeInitials.toUpperCase();
-      const records = [{
-        sync_key: fullAuditCloudSyncName(settings),
-        payload: { ...backup, syncType: "fullAuditBackup", cloudSavedAt: savedAt },
-        updated_at: savedAt,
-        updated_by: updatedBy
-      }];
-      if (expectedCount) {
-        records.push({
+      const records = [
+        {
+          sync_key: fullAuditCloudSyncName(settings),
+          payload: { ...backup, syncType: "fullAuditBackup", cloudSavedAt: savedAt },
+          updated_by: updatedBy
+        },
+        {
           sync_key: settings.syncName,
           payload: {
             appName: backup.appName,
@@ -4823,11 +5377,10 @@
             employeeInitials: backup.employeeInitials,
             occupiedMaster: backup.occupiedMaster
           },
-          updated_at: savedAt,
           updated_by: updatedBy
-        });
-      }
-      const body = JSON.stringify(records);
+        }
+      ];
+      const body = JSON.stringify({ p_sync_key: settings.syncName, p_expected_revision: expectedRevision, p_records: records });
       const photoCount = auditPhotoCount();
       const payloadKb = Math.ceil(new Blob([body]).size / 1024);
       if (photoCount && payloadKb > 4500 && !confirm(
@@ -4835,8 +5388,7 @@
         "LARGE PHOTO SAVES CAN TAKE LONGER AND MAY FAIL ON SOME CONNECTIONS.\n\n" +
         "CONTINUE SAVING TO CLOUD?"
       )) {
-        setCloudStatus("Cloud save canceled. Nothing was changed in the cloud.", "info");
-        input.focus();
+        setCloudStatus("Cloud save canceled.", "info");
         return;
       }
 
@@ -4844,116 +5396,124 @@
       setCloudOperationInProgress(true);
       setCloudStatus("Saving to cloud...", "info");
       try {
-        await supabaseRequest(settings, CLOUD_TABLE + "?on_conflict=sync_key", {
-          method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body
-        });
-        const remembered = markCloudSaved(settings.key, signature, savedAt);
-        if (selectedCloudPresetKey() !== settings.key) return;
+        const result = await supabaseRequest(settings, "rpc/save_zippy_inventory_audit", { method: "POST", body });
+        if (!isCloudRevision(result?.revision)) throw new Error("The cloud did not return the new backup revision.");
+        await scanQueue;
+        const changes = {
+          cloudRevision: result.revision,
+          lastCloudSavedAt: result.saved_at || savedAt,
+          lastCloudSaveSignature: signature
+        };
+        const remembered = !entryListsNeedSaving && await updateLocalAudit(settings.key, changes);
+        if (remembered) {
+          cloudRevision = changes.cloudRevision;
+          lastCloudSavedAt = changes.lastCloudSavedAt;
+          lastCloudSaveSignature = changes.lastCloudSaveSignature;
+        }
+        clearCloudReview();
         render();
-        const hasNewChanges = hasUnsavedCloudChanges();
-        const message = "Cloud save complete. Uploaded document: " + expectedCount +
-          " expected. Active entries: " + entryCount + "." +
+        const hasNewChanges = cloudSaveSignature() !== signature;
+        const message = "Cloud backup saved with " + entryCount + " active and " + expectedCount + " expected." +
           (hasNewChanges ? " Changes made during this save still need to be saved." : "") +
-          (!remembered ? " This device could not remember the save status." : "");
+          (!remembered ? " This device could not remember the cloud revision. Compare the copies before your next save." : "");
         const status = hasNewChanges || !remembered ? "warning" : "success";
         setCloudStatus(message, status);
         setStatus(message, status);
       } catch (error) {
-        if (selectedCloudPresetKey() !== settings.key) return;
-        setCloudStatus("Cloud save failed: " + error.message + ".", "error");
-        setStatus("Cloud save failed. Check the cloud message before continuing.", "error");
+        if (error?.status === 409 && error.code === "PT409") {
+          try {
+            const snapshot = await readCloudSnapshot(settings);
+            const backup = unpackCloudBackup(settings, snapshot) || {
+              data: null, list: null, savedAt: "", revision: snapshot.revision, presetKey: settings.key
+            };
+            showCloudReview(backup, true);
+            return;
+          } catch (reviewError) {
+            setCloudStatus("Cloud backup changed. The comparison could not load: " + cloudFailureMessage(reviewError), "error");
+            setStatus("Cloud backup changed. Your device copy is still available.", "warning");
+            return;
+          }
+        }
+        setCloudStatus("Cloud save failed: " + cloudFailureMessage(error), "error");
+        setStatus("Cloud save failed: " + cloudFailureMessage(error), "error");
       } finally {
         setCloudOperationInProgress(false);
-        if (selectedCloudPresetKey() === settings.key) input.focus();
+        if (!cloudReview) input.focus();
       }
     }
 
     async function loadAllFromCloud() {
-      if (reportAuditStorageProblem() || requireFinishedScans()) return;
-      if (cloudOperationInProgress) return;
+      if (reportAuditStorageProblem() || localWritePending || cloudOperationInProgress) return;
       const settings = requireCloudSettings();
       if (!settings) return;
-      const originalSignature = cloudSaveSignature();
-      const fullSyncName = fullAuditCloudSyncName(settings);
-      const keys = [settings.syncName, fullSyncName].map(encodeURIComponent).join(",");
-
       saveCloudSettings();
       setCloudOperationInProgress(true);
-      setCloudStatus("Loading from cloud...", "info");
+      setCloudStatus("Reading cloud backup...", "info");
       try {
-        const rows = await supabaseRequest(
-          settings,
-          CLOUD_TABLE + "?sync_key=in.(" + keys + ")&select=sync_key,payload,updated_at,updated_by",
-          { method: "GET" }
-        );
-        if (selectedCloudPresetKey() !== settings.key) return;
-        if (scanPending || cloudSaveSignature() !== originalSignature) {
-          setCloudStatus("Cloud load canceled because the audit changed while it was loading.", "warning");
-          return;
+        const backup = unpackCloudBackup(settings, await readCloudSnapshot(settings));
+        if (backup) showCloudReview(backup, false);
+        else {
+          clearCloudReview();
+          setCloudStatus("No cloud backup found for this audit.", "warning");
+          setStatus("No cloud backup found for this audit.", "warning");
         }
-        if (!Array.isArray(rows)) throw new Error("The cloud returned an invalid audit response");
-
-        const monthlyRow = rows.find(row => row.sync_key === settings.syncName && row.payload?.occupiedMaster);
-        const fullRow = rows.find(row => row.sync_key === fullSyncName && row.payload);
-        if (!monthlyRow && !fullRow) {
-          setCloudStatus("No cloud data found for this audit.", "warning");
-          setStatus("No cloud data found.", "warning");
-          return;
-        }
-
-        const data = fullRow ? dataFromJsonBackup(fullRow.payload) : null;
-        if (data?.transferType) throw new Error("The cloud audit has an unexpected backup format");
-        if (data && (
-          invalidImportedEntries(data).length ||
-          duplicateCodes(allImportedEntries(data)).length ||
-          hasInvalidImportedSequences(data)
-        )) {
-          throw new Error("The cloud audit contains invalid or duplicate entries");
-        }
-        const fullList = data?.occupiedMaster;
-        const monthlyIsNewer = monthlyRow && Date.parse(cloudRowTime(monthlyRow)) > Date.parse(cloudRowTime(fullRow));
-        const listRow = monthlyRow && (!fullList || monthlyIsNewer) ? monthlyRow : fullList ? fullRow : null;
-        const listData = fullList && listRow === fullRow
-          ? fullList
-          : listRow ? loadTransferOccupiedMaster(listRow.payload.occupiedMaster) : null;
-        const list = listData?.codes.length ? listData : listData ? emptyOccupiedMaster() : null;
-        if (!confirm(cloudLoadPreviewText(settings, listRow, fullRow))) {
-          setCloudStatus("Cloud load canceled. This device was not changed.", "info");
-          return;
-        }
-
-        let localSaved;
-        if (data) {
-          localSaved = applyImportedData({ ...data, occupiedMaster: list });
-        } else {
-          occupiedMaster = list;
-          localSaved = saveOccupiedMaster();
-        }
-        if (list) occupiedFileInput.value = "";
-        if (data && list && localSaved) {
-          const listSavedAt = cloudRowTime(listRow);
-          const fullSavedAt = cloudRowTime(fullRow);
-          const savedAt = Date.parse(listSavedAt) > Date.parse(fullSavedAt) ? listSavedAt : fullSavedAt;
-          localSaved = markCloudSaved(settings.key, cloudSaveSignature(), savedAt);
-        }
-        render();
-
-        const message = "Cloud load complete. Uploaded document: " + (list ? list.codes.length + " expected" : "not loaded") +
-          ". Full audit: " + (data ? entries.length + " active entries" : "not loaded") + "." +
-          (!localSaved ? " This device could not fully save the loaded data or status." : "");
-        const status = localSaved ? "success" : "warning";
-        setCloudStatus(message, status);
-        setStatus(message, status);
       } catch (error) {
-        if (selectedCloudPresetKey() !== settings.key) return;
-        setCloudStatus("Cloud load failed: " + error.message + ".", "error");
-        setStatus("Cloud load failed. Check the cloud message before continuing.", "error");
+        setCloudStatus("Cloud load failed: " + cloudFailureMessage(error), "error");
+        setStatus("Cloud load failed: " + cloudFailureMessage(error), "error");
       } finally {
         setCloudOperationInProgress(false);
-        if (selectedCloudPresetKey() === settings.key) input.focus();
+        if (!cloudReview) input.focus();
       }
+    }
+
+    async function useReviewedCloudBackup() {
+      if (!cloudReview || cloudReview.presetKey !== selectedCloudPresetKey() || cloudOperationInProgress ||
+        localWritePending || reportAuditStorageProblem() || requireFinishedScans()) return;
+      if (entryListsNeedSaving) {
+        setStatus("Download a device backup of unsaved edits before reloading and using a cloud backup.", "warning");
+        return;
+      }
+      const { data, list, revision, savedAt, presetKey } = cloudReview;
+      if (!data && !list) return;
+      const message = data
+        ? "Use the cloud copy on this device? Your current audit will be kept as a downloadable previous device copy."
+        : "Use the cloud expected list? Scanned entries stay in place and the previous device copy is available in Backup and Restore.";
+      if (!confirm(message)) return;
+      const previous = JSON.stringify(buildDeviceBackup());
+      const metadata = { cloudRevision: revision, lastCloudSavedAt: savedAt, priorDeviceBackup: previous };
+      setCloudOperationInProgress(true);
+      try {
+        let saved;
+        if (data) {
+          saved = await applyImportedData({ ...data, occupiedMaster: list }, metadata);
+        } else {
+          const occupied = JSON.stringify(list);
+          saved = await updateLocalAudit(presetKey, { ...metadata, occupied, lastCloudSaveSignature: "" });
+          if (saved) {
+            occupiedMaster = list;
+            occupiedStoredRaw = occupied;
+            storedOccupied = { list, invalid: false };
+            cloudRevision = revision;
+            lastCloudSavedAt = savedAt;
+            lastCloudSaveSignature = "";
+            priorDeviceBackup = previous;
+          }
+        }
+        if (!saved) return;
+        if (list) occupiedFileInput.value = "";
+        clearCloudReview();
+        render();
+        setCloudStatus("Cloud backup restored. The previous device copy is available in Backup and Restore.", "success");
+        setStatus("Cloud backup restored on this device.", "success");
+      } finally {
+        setCloudOperationInProgress(false);
+      }
+    }
+
+    function replaceReviewedCloudBackup() {
+      if (!cloudReview || cloudReview.presetKey !== selectedCloudPresetKey() || cloudOperationInProgress) return;
+      if (!confirm("Save this device's inventory to the cloud? Any displaced cloud copy will be archived. A newer cloud save will require another review.")) return;
+      saveAllToCloud(cloudReview.revision);
     }
 
     function sampleCodes(codes, comparison) {
@@ -5036,12 +5596,12 @@
       };
     }
 
-    function applyPhoneTransfer(data) {
+    async function applyPhoneTransfer(data) {
       occupiedMaster = loadTransferOccupiedMaster(data.occupiedMaster || {});
       sessionNameInput.value = normalizeUpperText(data.sessionName || sessionNameInput.value || defaultSessionName());
       employeeInitialsInput.value = normalizeInitials(data.employeeInitials || employeeInitialsInput.value || "");
       const saveOk = [
-        saveOccupiedMaster(),
+        await saveOccupiedMaster(),
         saveSessionName(),
         saveEmployeeInitials()
       ].every(Boolean);
@@ -5056,7 +5616,11 @@
       deleteConfirmPanel.classList.remove("open");
     }
 
-    function applyImportedData(data) {
+    async function applyImportedData(data, cloudLoadMetadata = null) {
+      const previous = {
+        entries, deletedEntries, nextSequence, duplicateBlocks, occupiedMaster, editLocked, finalExportSignature,
+        sessionName: sessionNameInput.value, employeeInitials: employeeInitialsInput.value
+      };
       dismissEntryActions();
       entries = data.entries || [];
       deletedEntries = data.deletedEntries || [];
@@ -5068,15 +5632,26 @@
       sessionNameInput.value = normalizeUpperText(data.sessionName || defaultSessionName());
       employeeInitialsInput.value = normalizeInitials(data.employeeInitials || "");
 
-      let occupiedSaved = true;
       if (data.occupiedMaster) {
         occupiedMaster = data.occupiedMaster;
-        occupiedSaved = saveOccupiedMaster();
       }
 
-      const entriesSaved = saveEntries();
+      const metadata = cloudLoadMetadata ? {
+        ...cloudLoadMetadata,
+        lastCloudSaveSignature: data.occupiedMaster ? cloudSaveSignature() : ""
+      } : {};
+      const entriesSaved = await saveEntries(selectedCloudPresetKey(), {
+        replaceOccupied: Boolean(data.occupiedMaster),
+        metadata
+      });
+      if (!entriesSaved && cloudLoadMetadata) {
+        ({ entries, deletedEntries, nextSequence, duplicateBlocks, occupiedMaster, editLocked, finalExportSignature } = previous);
+        sessionNameInput.value = previous.sessionName;
+        employeeInitialsInput.value = previous.employeeInitials;
+        entryListsNeedSaving = false;
+      }
       render();
-      return occupiedSaved && entriesSaved;
+      return entriesSaved;
     }
 
     function allImportedEntries(data) {
@@ -5151,6 +5726,13 @@
         warnings.push({ type: "warning", text: "Also found in current data: " + currentDuplicates.slice(0, 8).join(", ") + (currentDuplicates.length > 8 ? "..." : "") + ". Import replaces the current list, so this is informational." });
       }
 
+      if (data.pendingScanDrafts?.length) {
+        warnings.push({
+          type: "info",
+          text: data.pendingScanDrafts.length + " pending scan draft(s) can be recovered with Restore Pending Scans Only."
+        });
+      }
+
       if (!warnings.length) {
         warnings.push({ type: "success", text: "No import problems found." });
       }
@@ -5193,18 +5775,55 @@
 
       if (name.endsWith(".json") || name.endsWith(".txt") || file.type === "application/json" || file.type === "text/plain") {
         const text = await readFileAsText(file);
-        return dataFromJsonBackup(JSON.parse(text));
+        return dataFromJsonBackup(JSON.parse(text), true);
       }
 
       try {
         const text = await readFileAsText(file);
-        return dataFromJsonBackup(JSON.parse(text));
+        return dataFromJsonBackup(JSON.parse(text), true);
       } catch (error) {
         throw new Error("Unsupported backup file type. Choose JSON, TXT, CSV, or XLSX.");
       }
     }
 
+    async function restorePendingScansFromImport() {
+      const drafts = pendingImport?.data?.pendingScanDrafts;
+      if (!drafts?.length || requireFinishedScans() || localWritePending || reportAuditStorageProblem()) return;
+      const presetKey = selectedCloudPresetKey();
+      const sizeBefore = scansToRecover.size;
+      const writes = [];
+      for (const draft of drafts) {
+        const scan = { presetKey, ...draft };
+        const key = JSON.stringify(scan);
+        scansToRecover.set(key, scan);
+        writes.push(InventoryStorage.putDraft(presetKey, key, scan));
+      }
+      const restored = scansToRecover.size - sizeBefore;
+      restorePendingScansBtn.disabled = true;
+      localWritePending = true;
+      let saved = false;
+      try {
+        saveScansToRecover();
+        saved = (await Promise.allSettled(writes)).every(result => result.status === "fulfilled");
+      } catch {
+        // Leave the recovery copies available in this session and in downloads.
+      } finally {
+        localWritePending = false;
+        restorePendingScansBtn.disabled = false;
+        renderPendingScans();
+      }
+      if (selectedCloudPresetKey() !== presetKey) return;
+      setStatus(
+        !saved ? "Pending scans were kept for this session. Download a backup before closing the app."
+          : restored ? "Added " + restored + " pending scan draft(s) to this audit."
+          : "These pending scan drafts are already in this audit.",
+        saved ? "info" : "warning"
+      );
+      if (!pendingScansPanel.hidden) pendingScansTitle.focus();
+    }
+
     function renderImportPreview() {
+      restorePendingScansBtn.hidden = !pendingImport?.data?.pendingScanDrafts?.length;
       if (!pendingImport) {
         importPreviewPanel.hidden = true;
         selectedFileInfo.textContent = "No import file selected.";
@@ -5281,7 +5900,7 @@
       saveAllToCloud();
     }
 
-    function applyImportPreview() {
+    async function applyImportPreview() {
       if (requireFinishedScans()) return;
       if (requireUnlocked("apply an import")) return;
 
@@ -5296,7 +5915,7 @@
       }
 
       if (pendingImport.isPhoneTransfer) {
-        const saveOk = applyPhoneTransfer(pendingImport.data);
+        const saveOk = await applyPhoneTransfer(pendingImport.data);
         const loadedCount = occupiedMaster.codes.length;
         resetImportPreview();
         setStatus(
@@ -5315,7 +5934,7 @@
       const ok = confirm(message);
       if (!ok) return;
 
-      const saveOk = applyImportedData(pendingImport.data);
+      const saveOk = await applyImportedData(pendingImport.data);
       resetImportPreview();
       setStatus(
         saveOk
@@ -5636,14 +6255,14 @@
       xlsxBadge.textContent = xlsxReady ? "XLSX Ready" : "XLSX Not Loaded";
       xlsxBadge.className = "badge" + (xlsxReady ? " unlocked" : " locked");
 
-      const scanUnavailable = editLocked || browserStorageBlocked || storedEntryLists.active.invalid || storedEntryLists.deleted.invalid;
+      const scanUnavailable = editLocked || !auditStorageReady || storedEntryLists.active.invalid || storedEntryLists.deleted.invalid || storedOccupied.invalid;
       addBtn.disabled = scanUnavailable;
       toggleContainerKeyboardBtn.disabled = scanUnavailable;
       containerKeyboard.querySelectorAll("button").forEach(button => {
         button.disabled = scanUnavailable;
       });
       takeUnitPhotoBtn.disabled = editLocked || !latestEntry();
-      chooseOccupiedFileBtn.disabled = editLocked;
+      chooseOccupiedFileBtn.disabled = scanUnavailable;
       importBackupBtn.disabled = editLocked;
       applyImportBtn.disabled = editLocked || !pendingImport || !pendingImport.canApply;
       saveEditBtn.disabled = editLocked;
@@ -5663,6 +6282,64 @@
       const report = buildReportText();
       finalReport.textContent = report;
       reportUpdatedText.textContent = "Updated " + formatShortTime(new Date().toISOString());
+    }
+
+    function renderPendingScans() {
+      const scans = [...scansToRecover.entries()].filter(([, scan]) => scan.presetKey === selectedCloudPresetKey());
+      const displayState = JSON.stringify(scans.map(([key]) => [key, pendingScanRetryKeys.has(key)]));
+      if (displayState === displayedPendingScanState) return;
+      displayedPendingScanState = displayState;
+
+      const focusedButton = document.activeElement;
+      const focusedKey = pendingScansList.contains(focusedButton) ? focusedButton.dataset.scanKey : null;
+      pendingScansPanel.hidden = !scans.length;
+      pendingScansSummary.textContent = scans.length + (scans.length === 1 ? " scan pending" : " scans pending");
+
+      const rows = document.createDocumentFragment();
+      let focusTarget;
+      for (const [key, scan] of scans) {
+        const row = document.createElement("li");
+        row.className = "pending-scan";
+        const info = document.createElement("div");
+        const code = document.createElement("strong");
+        code.textContent = scan.code;
+        const details = document.createElement("p");
+        details.className = "pending-scan-details";
+        details.textContent = [scan.customerName, scan.size, scan.condition, scan.containerStatus, scan.initials, scan.notes].filter(Boolean).join(" · ");
+        info.append(code, details);
+
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.dataset.scanKey = key;
+        const retrying = pendingScanRetryKeys.has(key);
+        retry.textContent = retrying ? "Saving…" : "Retry";
+        retry.setAttribute("aria-label", retrying ? "Saving " + scan.code : "Retry " + scan.code);
+        retry.setAttribute("aria-disabled", String(retrying));
+        retry.addEventListener("click", () => retryPendingScan(key));
+        if (key === focusedKey) focusTarget = retry;
+        row.append(info, retry);
+        rows.append(row);
+      }
+      pendingScansList.replaceChildren(rows);
+      if (focusedKey !== null) (focusTarget || (scans.length ? pendingScansTitle : input)).focus();
+    }
+
+    async function retryPendingScan(key) {
+      if (pendingScanRetryKeys.has(key)) return;
+      const scan = scansToRecover.get(key);
+      if (!scan || scan.presetKey !== selectedCloudPresetKey()) return;
+      if (requireUnlocked("retry a pending scan")) return;
+
+      pendingScanRetryKeys.add(key);
+      renderPendingScans();
+      try {
+        await queueScan(scan, { refresh: true });
+      } catch {
+        setStatus("This scan is still pending. Download a backup before closing the app.", "error");
+      } finally {
+        pendingScanRetryKeys.delete(key);
+        renderPendingScans();
+      }
     }
 
     function render() {
@@ -5687,6 +6364,9 @@
         : "Big Entry Mode";
 
       renderImportPreview();
+      renderPendingScans();
+      renderCloudReview();
+      downloadPriorDeviceBackupBtn.hidden = !priorDeviceBackup;
     }
 
     function toggleEntryMode() {
@@ -5801,12 +6481,23 @@
     });
     unitPhotoInput.addEventListener("change", () => attachPhotoToLatestEntry(unitPhotoInput.files && unitPhotoInput.files[0]));
     finalExportBtn.addEventListener("click", () => exportXlsx(true));
-    saveCloudBtn.addEventListener("click", saveAllToCloud);
-    saveCloudEntryModeBtn.addEventListener("click", saveAllToCloud);
+    saveCloudBtn.addEventListener("click", () => saveAllToCloud());
+    saveCloudEntryModeBtn.addEventListener("click", () => saveAllToCloud());
     unlockBtn.addEventListener("click", unlockEditing);
     entryModeBtn.addEventListener("click", toggleEntryMode);
     importBackupBtn.addEventListener("click", importBackup);
     downloadAuditBackupBtn.addEventListener("click", downloadAuditBackup);
+    downloadPriorDeviceBackupBtn.addEventListener("click", downloadPriorDeviceBackup);
+    downloadPendingBackupBtn.addEventListener("click", downloadAuditBackup);
+    downloadCloudDeviceBtn.addEventListener("click", downloadAuditBackup);
+    downloadCloudBackupBtn.addEventListener("click", downloadReviewedCloudBackup);
+    useCloudBackupBtn.addEventListener("click", useReviewedCloudBackup);
+    replaceCloudBackupBtn.addEventListener("click", replaceReviewedCloudBackup);
+    closeCloudReviewBtn.addEventListener("click", () => {
+      clearCloudReview();
+      input.focus();
+    });
+    restorePendingScansBtn.addEventListener("click", restorePendingScansFromImport);
     backupFileInput.addEventListener("change", importBackup);
     chooseOccupiedFileBtn.addEventListener("click", () => occupiedFileInput.click());
     occupiedFileInput.addEventListener("change", () => importOccupiedList(occupiedFileInput.files && occupiedFileInput.files[0]));
@@ -5842,12 +6533,16 @@
 
     renderContainerKeyboard();
     updateContainerKeyboardToggle();
-    restoreScanDraft(activeCloudPresetKey);
     render();
-    if (!reportAuditStorageProblem() && input.value) {
-      setStatus("Last draft restored. Check the code and press Enter to save it.", "info");
-    }
-    input.focus();
+    reportAuditStorageProblem();
+    openLocalAudit(activeCloudPresetKey).then(() => {
+      restoreScanDraft(activeCloudPresetKey);
+      render();
+      if (!reportAuditStorageProblem()) {
+        setStatus(input.value ? "Last draft restored. Check the code and press Enter to save it." : "Ready to scan.", "info");
+        input.focus();
+      }
+    });
   </script>
 </body>
 </html>
