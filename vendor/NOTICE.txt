@@ -1,0 +1,15 @@
+The spreadsheet libraries are unmodified upstream distributions licensed under
+the Apache License, Version 2.0, included in LICENSE-APACHE-2.0.txt.
+
+SheetJS Community Edition 0.20.3, copyright SheetJS LLC.
+Reads Excel workbooks.
+Source: https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
+File: sheetjs-0.20.3.full.min.js
+SHA-256: cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41
+
+xlsx-js-style 1.2.0, copyright the xlsx-js-style and SheetJS contributors.
+Writes formatted Excel reports.
+Source: https://registry.npmjs.org/xlsx-js-style/-/xlsx-js-style-1.2.0.tgz
+Package file: dist/xlsx.bundle.js
+File: xlsx-js-style-1.2.0.bundle.js
+SHA-256: 1c7abf2993ff2cd61e508f9268e9acda0098c9796f3925d2ba0d2579072653e2

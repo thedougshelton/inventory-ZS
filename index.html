@@ -8,7 +8,6 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="theme-color" content="#0f172a" />
   <title>Zippy Shell Inventory Entry - Doug Shelton Vol 1</title>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -2030,6 +2029,12 @@
     globalThis.InventoryStorage = Object.freeze({ load, save, append, update, loadDrafts, putDraft, removeDraft });
   })();
   </script>
+  <script src="./vendor/sheetjs-0.20.3.full.min.js" fetchpriority="low"></script>
+  <script>
+    // Both libraries publish XLSX. Keep the reader before the styled writer loads.
+    const inventoryWorkbookReader = window.XLSX;
+  </script>
+  <script src="./vendor/xlsx-js-style-1.2.0.bundle.js" fetchpriority="low"></script>
   <script>
     const STORAGE_KEY = "zippy_shell_inventory_entries_v4";
     const STORAGE_KEY_PREFIX = "zippy_shell_inventory_entries_v4_";
@@ -2201,6 +2206,8 @@
     const lastSaved = document.getElementById("lastSaved");
     const lockBadge = document.getElementById("lockBadge");
     const xlsxBadge = document.getElementById("xlsxBadge");
+    const xlsxImportReady = typeof inventoryWorkbookReader?.read === "function";
+    const xlsxExportReady = typeof window.XLSX?.style_version === "string" && typeof window.XLSX.writeFile === "function";
     const statusBox = document.getElementById("status");
     const toggleContainerKeyboardBtn = document.getElementById("toggleContainerKeyboardBtn");
     const containerKeyboard = document.getElementById("containerKeyboard");
@@ -4400,8 +4407,8 @@
         return;
       }
 
-      if (typeof XLSX === "undefined") {
-        setStatus("XLSX export library did not load. Check internet connection, then reopen the app. Save to cloud still works.", "error");
+      if (!xlsxExportReady) {
+        setStatus("The Excel export library could not load. Reload the app and try again.", "error");
         return;
       }
 
@@ -4923,8 +4930,8 @@
         occupiedStatus.className = "status warning";
         return;
       }
-      if (typeof XLSX === "undefined") {
-        setStatus("XLSX export library did not load. Check internet connection, then reopen the app.", "error");
+      if (!xlsxExportReady) {
+        setStatus("The Excel export library could not load. Reload the app and try again.", "error");
         return;
       }
       const wb = XLSX.utils.book_new();
@@ -5750,14 +5757,14 @@
     }
 
     async function readWorkbook(file) {
-      let reader;
-      try {
-        reader = await import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs");
-      } catch {
-        throw new Error("The Excel reader could not load. Check your connection, or use CSV or JSON.");
+      if (!xlsxImportReady) {
+        throw new Error("The Excel reader could not load. Reload the app, or use CSV or JSON.");
       }
       const buffer = await readFileAsArrayBuffer(file);
-      return { workbook: reader.read(buffer, { type: "array" }), workbookUtils: reader.utils };
+      return {
+        workbook: inventoryWorkbookReader.read(buffer, { type: "array" }),
+        workbookUtils: inventoryWorkbookReader.utils
+      };
     }
 
     async function readImportFile(file) {
@@ -6251,7 +6258,7 @@
       lockBadge.textContent = editLocked ? "Editing Locked" : "Editing Unlocked";
       lockBadge.className = "badge " + (editLocked ? "locked" : "unlocked");
 
-      const xlsxReady = typeof XLSX !== "undefined";
+      const xlsxReady = xlsxImportReady && xlsxExportReady;
       xlsxBadge.textContent = xlsxReady ? "XLSX Ready" : "XLSX Not Loaded";
       xlsxBadge.className = "badge" + (xlsxReady ? " unlocked" : " locked");
 
