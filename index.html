@@ -513,6 +513,39 @@
     .pending-scans button, .pending-restore-button { min-height: 44px; }
     .pending-restore-button:not([hidden]) { margin-top: 10px; }
 
+    #cloudMergePanel:not([hidden]), #cloudMergeConflicts {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .cloud-merge-choice {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+      gap: 8px;
+      margin: 0;
+    }
+
+    .cloud-merge-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-height: 48px;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+
+    .cloud-merge-option input {
+      flex: none;
+      width: auto;
+      margin-top: 3px;
+    }
+
+    .cloud-merge-option .pending-scan-details { display: block; }
+
     @media (max-width: 340px) {
       .pending-scan { grid-template-columns: minmax(0, 1fr); }
       .pending-scans > button { width: 100%; }
@@ -1289,6 +1322,14 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
+      .actions.export-actions {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .export-actions #downloadExcelCopyBtn {
+        grid-column: 1 / -1;
+      }
+
       .actions button {
         font-size: 13px;
         padding: 10px 8px;
@@ -1408,6 +1449,13 @@
         <button id="closeCloudReviewBtn" type="button">Close</button>
       </div>
       <p id="cloudReviewSummary" class="status info" role="status"></p>
+      <button id="reviewCloudMergeBtn" type="button" aria-controls="cloudMergePanel" aria-expanded="false">Review Merge</button>
+      <form id="cloudMergePanel" aria-labelledby="cloudMergeTitle" hidden>
+        <h4 id="cloudMergeTitle" tabindex="-1">Merge Device and Cloud Copies</h4>
+        <p id="cloudMergeStatus" class="status info" role="status"></p>
+        <div id="cloudMergeConflicts"></div>
+        <button id="applyCloudMergeBtn" class="primary" type="submit">Merge on This Device</button>
+      </form>
       <div class="actions two">
         <button id="downloadCloudDeviceBtn" type="button">Download Device Copy</button>
         <button id="downloadCloudBackupBtn" type="button">Download Cloud Copy</button>
@@ -1547,7 +1595,8 @@
         </div>
       </details>
 
-      <div class="actions two">
+      <div class="actions three export-actions">
+        <button id="downloadExcelCopyBtn" type="button">Download Excel Copy</button>
         <button id="finalExportBtn" class="success-solid" type="button">Final Export + Lock</button>
         <button id="unlockBtn" type="button">Unlock Editing</button>
       </div>
@@ -2123,11 +2172,18 @@
     const employeeInitialsInput = document.getElementById("employeeInitials");
 
     const addBtn = document.getElementById("addBtn");
+    const downloadExcelCopyBtn = document.getElementById("downloadExcelCopyBtn");
     const finalExportBtn = document.getElementById("finalExportBtn");
     const saveCloudBtn = document.getElementById("saveCloudBtn");
     const cloudReviewPanel = document.getElementById("cloudReviewPanel");
     const cloudReviewTitle = document.getElementById("cloudReviewTitle");
     const cloudReviewSummary = document.getElementById("cloudReviewSummary");
+    const reviewCloudMergeBtn = document.getElementById("reviewCloudMergeBtn");
+    const cloudMergePanel = document.getElementById("cloudMergePanel");
+    const cloudMergeTitle = document.getElementById("cloudMergeTitle");
+    const cloudMergeStatus = document.getElementById("cloudMergeStatus");
+    const cloudMergeConflicts = document.getElementById("cloudMergeConflicts");
+    const applyCloudMergeBtn = document.getElementById("applyCloudMergeBtn");
     const closeCloudReviewBtn = document.getElementById("closeCloudReviewBtn");
     const downloadCloudDeviceBtn = document.getElementById("downloadCloudDeviceBtn");
     const downloadCloudBackupBtn = document.getElementById("downloadCloudBackupBtn");
@@ -2237,6 +2293,7 @@
     let localWritePending = false;
     let cloudRevision = { monthly: null, full: null };
     let cloudReview = null;
+    let cloudMergePlan = null;
     let priorDeviceBackup = "";
     let scanPending = 0;
     let scanQueue = Promise.resolve();
@@ -2390,11 +2447,25 @@
       setRadioValue("containerStatus", state.status || "Built");
     }
 
+    function entryIdentity(item, sequence = item.sequence) {
+      if (typeof item.entryId === "string" &&
+        /^(?:[a-f0-9]{32}|legacy:\d{1,16}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)$/.test(item.entryId)) {
+        return item.entryId;
+      }
+      const timestamp = item.originalTimestamp || item.timestamp;
+      return isValidEntrySequence(sequence) && typeof timestamp === "string" &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(timestamp)
+        ? "legacy:" + sequence + ":" + timestamp
+        : "";
+    }
+
     function normalizeEntry(item, fallbackSequence) {
       const existingSequence = Number(item.sequence || item["Entry Number"] || item.entryNumber);
       const sequence = isValidEntrySequence(existingSequence) ? existingSequence : fallbackSequence;
+      const entryId = item.entryId ? entryIdentity(item, sequence) : "";
 
       return {
+        ...(entryId ? { entryId } : {}),
         sequence,
         code: normalizeCode(String(item.code || item["Container/Item Number"] || item["Container Number"] || item.containerNumber || "")),
         customerName: normalizeUpperText(item.customerName || item["Customer Name"] || item.customer || item["Customer"] || ""),
@@ -3348,6 +3419,7 @@
       const sequence = nextSequence;
 
       const entry = {
+        entryId: Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join(""),
         sequence,
         code,
         customerName,
@@ -3400,6 +3472,7 @@
 
     function logDeletedEntry(item, deleteType) {
       deletedEntries.push({
+        ...(item.entryId ? { entryId: item.entryId } : {}),
         sequence: item.sequence || "",
         code: item.code || "",
         customerName: item.customerName || "",
@@ -3511,6 +3584,7 @@
 
       deletedEntries.splice(index, 1);
       entries.push({
+        ...(item.entryId ? { entryId: item.entryId } : {}),
         sequence: Number(item.sequence),
         code: item.code,
         customerName: item.customerName || "",
@@ -4461,28 +4535,26 @@
       try {
         XLSX.writeFile(wb, filename);
       } catch (error) {
-        setStatus("XLSX export failed. Editing was not locked. Save to cloud, then reopen the app and export again.", "error");
-        input.focus();
+        setStatus("Excel export failed. Try downloading it again.", "error");
         return;
       }
 
-      let lockSaved = true;
-      if (finalLock) {
-        lockSaved = await markFinalExportedAndLocked();
+      if (!finalLock) {
+        setStatus("Excel copy exported: " + filename + ".", "success");
+        return;
       }
 
+      const lockSaved = await markFinalExportedAndLocked();
       const saveOk = await saveEntries();
       render();
 
       setStatus(
         !saveOk
           ? "XLSX exported, but the latest save could not be stored on this device. Save to cloud now before continuing."
-          : finalLock && lockSaved
+          : lockSaved
           ? "Final XLSX exported and editing is now locked: " + filename + "."
-          : finalLock
-          ? "Final XLSX exported, but the lock could not be saved on this device. Save to cloud now before continuing."
-          : "XLSX exported: " + filename + ".",
-        !saveOk || (finalLock && !lockSaved) ? "warning" : "success"
+          : "Final XLSX exported, but the lock could not be saved on this device. Save to cloud now before continuing.",
+        !saveOk || !lockSaved ? "warning" : "success"
       );
       input.focus();
     }
@@ -5315,14 +5387,291 @@
       downloadCloudBackupBtn.disabled = !data && !list;
       useCloudBackupBtn.disabled = cloudOperationInProgress || (!data && !list);
       replaceCloudBackupBtn.disabled = cloudOperationInProgress;
+      reviewCloudMergeBtn.disabled = cloudOperationInProgress || !data;
+      reviewCloudMergeBtn.hidden = !data;
+      renderCloudMergeState();
+    }
+
+    function mergeInventoryRows(source, active, deleted) {
+      return [
+        ...active.map(entry => ({ entry, deleted: false })),
+        ...deleted.map(entry => ({ entry, deleted: true }))
+      ].map(row => {
+        const identity = entryIdentity(row.entry);
+        const keys = [row.entry.code];
+        if (identity) keys.push(identity);
+        return { ...row, source, identity, keys };
+      });
+    }
+
+    function equivalentInventoryRows(first, second) {
+      if (first.deleted !== second.deleted) return false;
+      const normalize = first.deleted ? normalizeDeleted : normalizeEntry;
+      const comparisonRecord = row => {
+        const { entryId, sequence, ...details } = normalize(row.entry, row.entry.sequence);
+        return details;
+      };
+      return JSON.stringify(comparisonRecord(first)) === JSON.stringify(comparisonRecord(second));
+    }
+
+    function buildCloudMergePlan(backup) {
+      const deviceData = { entries, deletedEntries };
+      const rows = [
+        ...mergeInventoryRows("device", entries, deletedEntries),
+        ...mergeInventoryRows("cloud", backup.data.entries, backup.data.deletedEntries)
+      ];
+      if (duplicateCodes(allImportedEntries(deviceData)).length || hasInvalidImportedSequences(deviceData)) {
+        throw new Error("This device has duplicate codes or entry numbers. Download a device backup before making inventory changes.");
+      }
+
+      // Connected records share an identity or a unit code. Review the group together
+      // when a rename overlaps another scan so either choice keeps inventory codes unique.
+      const byKey = new Map();
+      for (const row of rows) {
+        for (const key of row.keys) {
+          if (!byKey.has(key)) byKey.set(key, []);
+          const related = byKey.get(key);
+          if (related.some(member => member.source === row.source)) {
+            throw new Error("One copy contains entries with the same identifier. Download both copies to review those entries.");
+          }
+          related.push(row);
+        }
+      }
+      const seen = new Set();
+      const kept = [];
+      const conflicts = [];
+      for (const row of rows) {
+        if (seen.has(row)) continue;
+        const connected = [row];
+        seen.add(row);
+        for (const member of connected) {
+          for (const key of member.keys) {
+            for (const related of byKey.get(key)) {
+              if (seen.has(related)) continue;
+              seen.add(related);
+              connected.push(related);
+            }
+          }
+        }
+        const device = connected.filter(member => member.source === "device");
+        const cloud = connected.filter(member => member.source === "cloud");
+        if (!device.length || !cloud.length) {
+          kept.push(...connected);
+        } else if (device.length === 1 && cloud.length === 1 && equivalentInventoryRows(device[0], cloud[0])) {
+          // Prefer an explicit ID when a newer backup and an older device hold the same scan.
+          kept.push(device[0].entry.entryId || !cloud[0].entry.entryId
+            ? device[0]
+            : { ...device[0], identity: cloud[0].identity });
+        } else {
+          const codes = [...new Set(connected.map(member => member.entry.code))];
+          conflicts.push({ name: "cloudMergeChoice" + conflicts.length, codes, device, cloud });
+        }
+      }
+
+      const compareList = list => JSON.stringify([list.items, list.rawRows]);
+      const listConflict = Boolean(occupiedMaster.codes.length && backup.list?.codes.length &&
+        compareList(occupiedMaster) !== compareList(backup.list));
+      return {
+        backup, kept, conflicts, listConflict,
+        defaultList: occupiedMaster.codes.length ? occupiedMaster : backup.list || occupiedMaster,
+        localRevision: localAuditRevision,
+        signature: cloudSaveSignature()
+      };
+    }
+
+    function appendCloudMergeChoice(name, title, descriptions) {
+      const group = document.createElement("fieldset");
+      group.className = "audit-group cloud-merge-choice";
+      const legend = document.createElement("legend");
+      legend.textContent = title;
+      group.appendChild(legend);
+      for (const [source, rows] of Object.entries(descriptions)) {
+        const option = document.createElement("label");
+        option.className = "cloud-merge-option";
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = name;
+        radio.id = name + "-" + source;
+        radio.value = source;
+        radio.required = true;
+        option.htmlFor = radio.id;
+        const content = document.createElement("span");
+        const heading = document.createElement("strong");
+        heading.textContent = source === "device" ? "Keep Device Copy" : "Keep Cloud Copy";
+        content.appendChild(heading);
+        for (const { description, entry } of rows) {
+          const detail = document.createElement("span");
+          detail.className = "pending-scan-details";
+          detail.textContent = description;
+          if (entry) appendUnitPhotoThumb(detail, entry);
+          content.appendChild(detail);
+        }
+        option.append(radio, content);
+        group.appendChild(option);
+      }
+      cloudMergeConflicts.appendChild(group);
+    }
+
+    function beginCloudMerge() {
+      if (!cloudReview?.data || cloudOperationInProgress || localWritePending ||
+        reportAuditStorageProblem() || requireFinishedScans()) return;
+      if (entryListsNeedSaving) {
+        setStatus("Download a device backup of unsaved changes before reviewing a merge.", "warning");
+        return;
+      }
+      try {
+        cloudMergePlan = buildCloudMergePlan(cloudReview);
+      } catch (error) {
+        setStatus("Could not review the merge. " + error.message, "error");
+        return;
+      }
+
+      cloudMergeConflicts.replaceChildren();
+      const rowDetails = rows => rows.map(({ entry, deleted }) => ({
+        entry,
+        description: [
+          entry.code, deleted ? "Deleted" : "Active", entry.customerName, entry.size,
+          entry.condition, entry.status, entry.initials, entry.notes, entry.deleteType,
+          formatLocalTime(entry.deletedAt || entry.restoredAt || entry.editedAt || entry.photoTakenAt || entry.timestamp)
+        ].filter(Boolean).join(" • ")
+      }));
+      for (const conflict of cloudMergePlan.conflicts) {
+        appendCloudMergeChoice(conflict.name, conflict.codes.join(" / "), {
+          device: rowDetails(conflict.device),
+          cloud: rowDetails(conflict.cloud)
+        });
+      }
+      if (cloudMergePlan.listConflict) {
+        const listDetails = list => [{ description: list.fileName + " • " + list.codes.length + " expected units" }];
+        appendCloudMergeChoice("cloudMergeList", "Uploaded Inventory List", {
+          device: listDetails(occupiedMaster),
+          cloud: listDetails(cloudReview.list)
+        });
+      }
+      renderCloudMergeState();
+      cloudMergeTitle.focus();
+      cloudMergeTitle.scrollIntoView({ block: "nearest" });
+    }
+
+    function renderCloudMergeState() {
+      cloudMergePanel.hidden = !cloudMergePlan;
+      reviewCloudMergeBtn.setAttribute("aria-expanded", String(Boolean(cloudMergePlan)));
+      if (!cloudMergePlan) return;
+      const { backup, kept, conflicts, listConflict, localRevision, saveError } = cloudMergePlan;
+      const stale = localRevision !== localAuditRevision || entryListsNeedSaving;
+      applyCloudMergeBtn.disabled = stale || cloudOperationInProgress;
+      const message = stale
+        ? "The device copy changed. Select Review Merge again to review the current inventory."
+        : saveError || "Device session “" + (sessionNameInput.value.trim() || defaultSessionName()) +
+          "”. Cloud session “" + backup.data.sessionName + "”. " +
+          kept.length + " matching or unique records will be kept." +
+          (conflicts.length ? " Choose a copy for each group of differing records." : "") +
+          (listConflict ? " Choose the uploaded inventory list to keep." : "") +
+          " The combined copy is saved on this device with editing unlocked. Use Save To Cloud to share it.";
+      if (cloudMergeStatus.textContent !== message) cloudMergeStatus.textContent = message;
+      cloudMergeStatus.className = "status " + (saveError ? "error" : stale ? "warning" : "info");
+    }
+
+    function combineReviewedRecords(plan, choices) {
+      const kept = [...plan.kept];
+      for (const conflict of plan.conflicts) {
+        const source = choices.get(conflict.name);
+        if (source !== "device" && source !== "cloud") throw new Error("Choose a copy for each group.");
+        kept.push(...conflict[source]);
+      }
+      // Keep as many original entry numbers as possible, favoring the numbers already used on this device.
+      kept.sort((a, b) => Number(a.source === "cloud") - Number(b.source === "cloud") || a.entry.sequence - b.entry.sequence);
+      const result = { entries: [], deletedEntries: [] };
+      const usedNumbers = new Set();
+      const startingSequence = [nextSequence, plan.backup.data.nextSequence].filter(isValidEntrySequence);
+      let sequence = kept.reduce((next, row) => Math.max(next, row.entry.sequence + 1),
+        Math.max(1, ...startingSequence));
+      for (const row of kept) {
+        const item = { ...row.entry };
+        if (row.identity) item.entryId = row.identity;
+        if (usedNumbers.has(item.sequence)) {
+          if (!isValidEntrySequence(sequence)) throw new Error("The combined copy cannot allocate another entry number.");
+          item.sequence = sequence++;
+        }
+        usedNumbers.add(item.sequence);
+        (row.deleted ? result.deletedEntries : result.entries).push(item);
+      }
+      result.entries.sort((a, b) => a.sequence - b.sequence);
+      result.deletedEntries.sort((a, b) => a.sequence - b.sequence);
+      result.nextSequence = sequence;
+      return result;
+    }
+
+    async function applyReviewedCloudMerge(event) {
+      event.preventDefault();
+      const plan = cloudMergePlan;
+      if (!plan || plan.backup !== cloudReview || cloudOperationInProgress || localWritePending ||
+        reportAuditStorageProblem() || requireFinishedScans()) return;
+      if (plan.localRevision !== localAuditRevision || plan.signature !== cloudSaveSignature() || entryListsNeedSaving) {
+        cloudMergeStatus.textContent = "The device copy changed. Select Review Merge again to review the current inventory.";
+        cloudMergeStatus.className = "status warning";
+        applyCloudMergeBtn.disabled = true;
+        return;
+      }
+      const choices = new FormData(cloudMergePanel);
+      let merged;
+      try {
+        merged = combineReviewedRecords(plan, choices);
+      } catch (error) {
+        cloudMergeStatus.textContent = error.message;
+        cloudMergeStatus.className = "status error";
+        return;
+      }
+
+      const { data, list, revision, savedAt } = plan.backup;
+      const selectedList = plan.listConflict
+        ? choices.get("cloudMergeList") === "cloud" ? list : occupiedMaster
+        : plan.defaultList;
+      const metadata = {
+        cloudRevision: revision,
+        lastCloudSavedAt: savedAt,
+        lastCloudSaveSignature: "",
+        priorDeviceBackup: JSON.stringify(buildDeviceBackup())
+      };
+      plan.saveError = "";
+      setCloudOperationInProgress(true);
+      try {
+        const saved = await applyImportedData({
+          ...merged,
+          sessionName: sessionNameInput.value.trim(),
+          employeeInitials: employeeInitialsInput.value.trim(),
+          duplicateBlocks: Math.max(duplicateBlocks, data.duplicateBlocks),
+          occupiedMaster: selectedList,
+          editLocked: false,
+          finalExportSignature: ""
+        }, metadata);
+        if (!saved) {
+          plan.saveError = "This device could not save the merge. Your original copy is still available to download.";
+          return;
+        }
+        occupiedFileInput.value = "";
+        clearCloudReview();
+        render();
+        const message = "Merged " + entries.length + " active and " + deletedEntries.length +
+          " deleted records on this device. Use Save To Cloud to share the combined copy.";
+        setCloudStatus(message, "info");
+        setStatus(message, "success");
+        input.focus();
+      } finally {
+        setCloudOperationInProgress(false);
+      }
     }
 
     function clearCloudReview() {
       cloudReview = null;
+      cloudMergePlan = null;
+      cloudMergeConflicts.replaceChildren();
+      renderCloudMergeState();
       renderCloudReview();
     }
 
     function showCloudReview(backup, conflict) {
+      clearCloudReview();
       cloudReview = backup;
       renderCloudReview();
       const message = conflict
@@ -5645,7 +5994,7 @@
 
       const metadata = cloudLoadMetadata ? {
         ...cloudLoadMetadata,
-        lastCloudSaveSignature: data.occupiedMaster ? cloudSaveSignature() : ""
+        lastCloudSaveSignature: cloudLoadMetadata.lastCloudSaveSignature ?? (data.occupiedMaster ? cloudSaveSignature() : "")
       } : {};
       const entriesSaved = await saveEntries(selectedCloudPresetKey(), {
         replaceOccupied: Boolean(data.occupiedMaster),
@@ -6487,6 +6836,7 @@
       unitPhotoInput.click();
     });
     unitPhotoInput.addEventListener("change", () => attachPhotoToLatestEntry(unitPhotoInput.files && unitPhotoInput.files[0]));
+    downloadExcelCopyBtn.addEventListener("click", () => exportXlsx(false));
     finalExportBtn.addEventListener("click", () => exportXlsx(true));
     saveCloudBtn.addEventListener("click", () => saveAllToCloud());
     saveCloudEntryModeBtn.addEventListener("click", () => saveAllToCloud());
@@ -6500,6 +6850,8 @@
     downloadCloudBackupBtn.addEventListener("click", downloadReviewedCloudBackup);
     useCloudBackupBtn.addEventListener("click", useReviewedCloudBackup);
     replaceCloudBackupBtn.addEventListener("click", replaceReviewedCloudBackup);
+    reviewCloudMergeBtn.addEventListener("click", beginCloudMerge);
+    cloudMergePanel.addEventListener("submit", applyReviewedCloudMerge);
     closeCloudReviewBtn.addEventListener("click", () => {
       clearCloudReview();
       input.focus();
