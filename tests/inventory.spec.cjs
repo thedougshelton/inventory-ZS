@@ -1,7 +1,6 @@
-const { expect, test } = require("@playwright/test");
+const { expect, test, siteUrl, blockExternalRequests, openInventory } = require("./browser.cjs");
 const { readFile } = require("node:fs/promises");
 const xlsx = require("../vendor/sheetjs-0.20.3.full.min.js");
-const { siteUrl } = require("./local-site.cjs");
 
 const excelType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -15,20 +14,6 @@ function workbookFile(name, sheets) {
     mimeType: excelType,
     buffer: Buffer.from(xlsx.write(workbook, { bookType: "xlsx", type: "buffer" }))
   };
-}
-
-async function blockExternalRequests(context) {
-  await context.route("**/*", route => {
-    return new URL(route.request().url()).origin === siteUrl.origin
-      ? route.continue()
-      : route.abort();
-  });
-}
-
-async function openInventory(page) {
-  await page.goto(siteUrl.href);
-  await expect(page.locator("#xlsxBadge")).toHaveText("XLSX Ready");
-  await expect(page.locator("#addBtn")).toBeEnabled();
 }
 
 async function scan(page, code) {
@@ -94,8 +79,7 @@ function verifyWorkbook(buffer) {
   expect(missingRows.flat()).toContain("QA0002");
 }
 
-test.beforeEach(async ({ context, page }) => {
-  await blockExternalRequests(context);
+test.beforeEach(async ({ page }) => {
   await openInventory(page);
 });
 
