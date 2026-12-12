@@ -863,10 +863,6 @@
       padding: 12px;
     }
 
-    body.entry-mode .compact-import-panel {
-      display: none;
-    }
-
     .compact-import-panel > summary {
       cursor: pointer;
       font-weight: 700;
@@ -1464,31 +1460,80 @@
       </div>
     </section>
 
+    <details id="auditDocumentTab" class="card secondary-section collapsible-section">
+      <summary class="section-toggle">Audit Document Upload/Download</summary>
+      <div class="section-body">
+        <input id="occupiedFileInput" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" />
+        <div class="actions two">
+          <button id="chooseOccupiedFileBtn" type="button">UPLOAD EXCEL DOCUMENT TO APPLICATION</button>
+          <button id="clearOccupiedListBtn" type="button">REMOVE UPLOADED DOCUMENT FROM SELECTED AUDIT</button>
+        </div>
+        <div class="cloud-sync-panel">
+          <div class="session-row cloud-preset-row">
+            <div>
+              <label for="cloudPreset" class="cloud-preset-label">
+                <span>Select Your Branch Inventory Audit Type</span>
+              </label>
+              <select id="cloudPreset">
+                <option value="zippy_warehouse_audit">Zippy Shell Warehouse Audit</option>
+                <option value="zippy_product_in">Zippy Shell Warehouse Product In</option>
+                <option value="zippy_product_out">Zippy Shell Warehouse Product Out</option>
+              </select>
+            </div>
+            <button id="loadCloudCombinedBtn" type="button">Load From Cloud</button>
+          </div>
+          <div id="cloudSyncStatus" class="status info">CLOUD SYNC IS READY FOR ZIPPY SHELL.</div>
+        </div>
+
+        <div class="actions three export-actions">
+          <button id="downloadExcelCopyBtn" type="button">Download Excel Copy</button>
+          <button id="finalExportBtn" class="success-solid" type="button">Final Export + Lock</button>
+          <button id="unlockBtn" type="button">Unlock Editing</button>
+        </div>
+
+        <details id="importPanel" class="compact-import-panel">
+          <summary>Inventory Backup and Restore</summary>
+          <p class="help">Use a JSON backup to keep uploaded inventory and photos.</p>
+          <button id="downloadAuditBackupBtn" type="button">Download JSON Backup</button>
+          <button id="downloadPriorDeviceBackupBtn" type="button" hidden>Download Previous Device Copy</button>
+          <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-controls="backupFileInput">
+            <strong>Drop backup file here</strong>
+            <span class="small">OR CLICK TO CHOOSE JSON, TXT, CSV, OR XLSX</span>
+          </div>
+          <input id="backupFileInput" type="file" accept=".json,.txt,.csv,.xlsx,application/json,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+          <div class="actions two">
+            <button id="importBackupBtn" type="button">Preview Selected File</button>
+            <button id="clearFileBtn" type="button">Clear Selected File</button>
+          </div>
+          <div id="selectedFileInfo" class="status info">No import file selected.</div>
+          <div id="importPreviewPanel" class="preview-panel" hidden>
+            <div class="list-head">
+              <h3>Import Preview</h3>
+              <span class="small" id="importPreviewFile">No file</span>
+            </div>
+            <div class="preview-metrics">
+              <div class="preview-metric"><div class="label">Active</div><strong id="previewActiveCount">0</strong></div>
+              <div class="preview-metric"><div class="label">Deleted</div><strong id="previewDeletedCount">0</strong></div>
+              <div class="preview-metric"><div class="label">Highest #</div><strong id="previewHighestSequence">0</strong></div>
+              <div class="preview-metric"><div class="label">Warnings</div><strong id="previewWarningCount">0</strong></div>
+            </div>
+            <div id="importWarningList" class="warning-list"></div>
+            <button id="restorePendingScansBtn" type="button" class="pending-restore-button" hidden>Restore Pending Scans Only</button>
+            <div class="actions three">
+              <button id="applyImportBtn" class="primary" type="button">Apply Import</button>
+              <button id="downloadBeforeImportBtn" type="button">Save Current To Cloud</button>
+              <button id="cancelImportBtn" type="button">Cancel Import</button>
+            </div>
+          </div>
+          <p class="help">Import preview validates the file before anything is replaced.</p>
+        </details>
+      </div>
+    </details>
+
     <section class="card secondary-section">
       <div class="list-head">
         <h2>INVENTORY AUDIT</h2>
         <span class="small" id="occupiedAuditText">NO LIST UPLOADED</span>
-      </div>
-      <input id="occupiedFileInput" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" />
-      <div class="actions two">
-        <button id="chooseOccupiedFileBtn" type="button">UPLOAD EXCEL DOCUMENT TO APPLICATION</button>
-        <button id="clearOccupiedListBtn" type="button">REMOVE UPLOADED DOCUMENT FROM SELECTED AUDIT</button>
-      </div>
-      <div class="cloud-sync-panel">
-        <div class="session-row cloud-preset-row">
-          <div>
-            <label for="cloudPreset" class="cloud-preset-label">
-              <span>Select Your Branch Inventory Audit Type</span>
-            </label>
-            <select id="cloudPreset">
-              <option value="zippy_warehouse_audit">Zippy Shell Warehouse Audit</option>
-              <option value="zippy_product_in">Zippy Shell Warehouse Product In</option>
-              <option value="zippy_product_out">Zippy Shell Warehouse Product Out</option>
-            </select>
-          </div>
-          <button id="loadCloudCombinedBtn" type="button">Load From Cloud</button>
-        </div>
-        <div id="cloudSyncStatus" class="status info">CLOUD SYNC IS READY FOR ZIPPY SHELL.</div>
       </div>
       <div id="occupiedStatus" class="status info"></div>
       <div class="preview-metrics audit-metrics">
@@ -1593,49 +1638,6 @@
           </div>
           <div id="recentEntriesList" class="recent-list"></div>
         </div>
-      </details>
-
-      <div class="actions three export-actions">
-        <button id="downloadExcelCopyBtn" type="button">Download Excel Copy</button>
-        <button id="finalExportBtn" class="success-solid" type="button">Final Export + Lock</button>
-        <button id="unlockBtn" type="button">Unlock Editing</button>
-      </div>
-
-      <details id="importPanel" class="compact-import-panel">
-        <summary>Inventory Backup and Restore</summary>
-        <p class="help">Use a JSON backup to keep uploaded inventory and photos.</p>
-        <button id="downloadAuditBackupBtn" type="button">Download JSON Backup</button>
-        <button id="downloadPriorDeviceBackupBtn" type="button" hidden>Download Previous Device Copy</button>
-        <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-controls="backupFileInput">
-          <strong>Drop backup file here</strong>
-          <span class="small">OR CLICK TO CHOOSE JSON, TXT, CSV, OR XLSX</span>
-        </div>
-        <input id="backupFileInput" type="file" accept=".json,.txt,.csv,.xlsx,application/json,text/plain,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-        <div class="actions two">
-          <button id="importBackupBtn" type="button">Preview Selected File</button>
-          <button id="clearFileBtn" type="button">Clear Selected File</button>
-        </div>
-        <div id="selectedFileInfo" class="status info">No import file selected.</div>
-        <div id="importPreviewPanel" class="preview-panel" hidden>
-          <div class="list-head">
-            <h3>Import Preview</h3>
-            <span class="small" id="importPreviewFile">No file</span>
-          </div>
-          <div class="preview-metrics">
-            <div class="preview-metric"><div class="label">Active</div><strong id="previewActiveCount">0</strong></div>
-            <div class="preview-metric"><div class="label">Deleted</div><strong id="previewDeletedCount">0</strong></div>
-            <div class="preview-metric"><div class="label">Highest #</div><strong id="previewHighestSequence">0</strong></div>
-            <div class="preview-metric"><div class="label">Warnings</div><strong id="previewWarningCount">0</strong></div>
-          </div>
-          <div id="importWarningList" class="warning-list"></div>
-          <button id="restorePendingScansBtn" type="button" class="pending-restore-button" hidden>Restore Pending Scans Only</button>
-          <div class="actions three">
-            <button id="applyImportBtn" class="primary" type="button">Apply Import</button>
-            <button id="downloadBeforeImportBtn" type="button">Save Current To Cloud</button>
-            <button id="cancelImportBtn" type="button">Cancel Import</button>
-          </div>
-        </div>
-        <p class="help">Import preview validates the file before anything is replaced.</p>
       </details>
     </section>
 
@@ -2172,6 +2174,7 @@
     const employeeInitialsInput = document.getElementById("employeeInitials");
 
     const addBtn = document.getElementById("addBtn");
+    const auditDocumentTab = document.getElementById("auditDocumentTab");
     const downloadExcelCopyBtn = document.getElementById("downloadExcelCopyBtn");
     const finalExportBtn = document.getElementById("finalExportBtn");
     const saveCloudBtn = document.getElementById("saveCloudBtn");
@@ -3738,6 +3741,7 @@
 
       if (!hasFreshFinalExport() || !editLocked) {
         setStatus("Use Final Export + Lock first. The clear button is locked until the current list has been exported and editing is locked.", "error");
+        auditDocumentTab.open = true;
         finalExportBtn.focus();
         return;
       }
@@ -5140,6 +5144,7 @@
     function setCloudStatus(message, type) {
       cloudSyncStatus.textContent = normalizeUpperText(message);
       cloudSyncStatus.className = "status" + (type ? " " + type : "");
+      if (!auditDocumentTab.open || document.body.classList.contains("entry-mode")) setStatus(message, type);
     }
 
     function selectedCloudPresetKey() {
@@ -5200,7 +5205,10 @@
       }
       if (!/^https:\/\/[a-z0-9.-]+\.supabase\.co$/i.test(settings.url)) {
         setCloudStatus("Cloud preset is not configured correctly.", "warning");
-        cloudPresetSelect.focus();
+        if (!document.body.classList.contains("entry-mode")) {
+          auditDocumentTab.open = true;
+          cloudPresetSelect.focus();
+        }
         return null;
       }
       return settings;
@@ -6728,6 +6736,7 @@
     function toggleEntryMode() {
       document.body.classList.toggle("entry-mode");
       if (document.body.classList.contains("entry-mode")) {
+        auditDocumentTab.open = false;
         importPanel.open = false;
       }
       safeSetItem(ENTRY_MODE_KEY, document.body.classList.contains("entry-mode") ? "true" : "false");

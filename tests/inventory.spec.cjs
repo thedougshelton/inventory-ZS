@@ -44,7 +44,13 @@ async function chooseFile(page, selector, file) {
   await chooser.setFiles(file);
 }
 
+async function openAuditDocuments(page) {
+  const tab = page.locator("#auditDocumentTab");
+  if (await tab.getAttribute("open") === null) await tab.locator(":scope > summary").tap();
+}
+
 async function restoreWorkbook(page, file) {
+  await openAuditDocuments(page);
   await page.locator("#importPanel > summary").tap();
   await chooseFile(page, "#dropZone", file);
   await expect(page.locator("#previewActiveCount")).toHaveText("2");
@@ -124,6 +130,8 @@ test("saves scans and recovers a failed scan in a new tab", async ({ context, pa
 });
 
 test("keeps both devices' unique scans and applies the selected deletion locally", async ({ page }) => {
+  await page.locator("#saveCloudBtn").tap();
+  await expect(page.locator("#status")).toContainText(/nothing to save to cloud/i);
   await scan(page, "QA0001");
   await expect(page.locator("#count")).toHaveText("1");
   await scan(page, "QA0002");
@@ -165,6 +173,7 @@ test("keeps both devices' unique scans and applies the selected deletion locally
     });
   });
 
+  await openAuditDocuments(page);
   await page.locator("#loadCloudCombinedBtn").tap();
   await page.locator("#reviewCloudMergeBtn").tap();
   const conflict = page.locator("#cloudMergeConflicts fieldset");
@@ -187,6 +196,11 @@ test("keeps both devices' unique scans and applies the selected deletion locally
 });
 
 test("imports an audit and backup, downloads an Excel copy, and restores the final export", async ({ browser, page }, testInfo) => {
+  await expect(page.locator("#auditDocumentTab + section").getByRole("heading", { name: "Inventory Audit" })).toBeVisible();
+  await expect(page.locator("#auditDocumentTab > summary")).toHaveText("Audit Document Upload/Download");
+  await expect(page.locator("#chooseOccupiedFileBtn")).toBeHidden();
+  await openAuditDocuments(page);
+
   const audit = workbookFile("warehouse-list.xlsx", [
     ["Main", [["Unit", "Type"], ["QA0001", "Pallet"], ["001234", "Boxed Item"]]],
     ["Annex", [["Unit", "Type"], ["QA0002", "Pallet"]]]
