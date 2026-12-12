@@ -454,6 +454,7 @@
       font-size: 15px;
       line-height: 1.35;
       min-height: 42px;
+      overflow-wrap: anywhere;
     }
 
     .status.success { color: var(--success); background: var(--greenSoft); }
@@ -727,14 +728,6 @@
     }
 
 
-    .recent-panel {
-      margin-top: 12px;
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      background: #fff;
-      padding: 12px;
-    }
-
     .recent-panel .list-head {
       margin-bottom: 8px;
     }
@@ -1003,7 +996,22 @@
       line-height: 1.4;
     }
 
-    .audit-metrics { margin-top: 12px; }
+    .audit-overview {
+      margin-bottom: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      overflow-wrap: anywhere;
+    }
+
+    #occupiedStatus:empty,
+    #closedAuditStatus:empty,
+    .audit-comparison-list:empty { display: none; }
+
+    .audit-metrics { margin: 12px 0 0; }
+
+    @media (max-width: 600px) {
+      .audit-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
 
     .audit-comparison-list {
       display: grid;
@@ -1058,6 +1066,11 @@
     }
 
     .collapsible-section summary.section-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow-wrap: anywhere;
       list-style: none;
       cursor: pointer;
       border: 1px solid var(--border);
@@ -1076,11 +1089,10 @@
 
     .collapsible-section summary.section-toggle::after {
       content: "Open";
-      float: right;
+      flex: none;
       color: var(--muted);
       font-size: 13px;
       font-weight: 650;
-      margin-top: 2px;
     }
 
     .collapsible-section[open] summary.section-toggle::after {
@@ -1530,23 +1542,21 @@
       </div>
     </details>
 
-    <section class="card secondary-section">
-      <div class="list-head">
-        <h2>INVENTORY AUDIT</h2>
-        <span class="small" id="occupiedAuditText">NO LIST UPLOADED</span>
+    <details id="inventoryAuditTab" class="card entry-card collapsible-section">
+      <summary class="section-toggle">Inventory Audit</summary>
+      <div class="section-body secondary-section audit-overview">
+        <div class="small" id="occupiedAuditText">NO LIST UPLOADED</div>
+        <div id="occupiedStatus" class="status info"></div>
+        <div class="preview-metrics audit-metrics">
+          <div class="preview-metric"><div class="label">EXPECTED CONTAINERS</div><strong id="occupiedExpectedCount">0</strong></div>
+          <div class="preview-metric"><div class="label">FOUND IN WAREHOUSE</div><strong id="occupiedFoundCount">0</strong></div>
+          <div class="preview-metric"><div class="label">ON INVENTORY NOT SCANNED</div><strong id="occupiedMissingCount">0</strong></div>
+          <div class="preview-metric"><div class="label">SCANNED BUT NOT ON INVENTORY</div><strong id="occupiedExtraCount">0</strong></div>
+        </div>
+        <div id="occupiedComparisonList" class="audit-comparison-list"></div>
       </div>
-      <div id="occupiedStatus" class="status info"></div>
-      <div class="preview-metrics audit-metrics">
-        <div class="preview-metric"><div class="label">EXPECTED CONTAINERS</div><strong id="occupiedExpectedCount">0</strong></div>
-        <div class="preview-metric"><div class="label">FOUND IN WAREHOUSE</div><strong id="occupiedFoundCount">0</strong></div>
-        <div class="preview-metric"><div class="label">ON INVENTORY NOT SCANNED</div><strong id="occupiedMissingCount">0</strong></div>
-        <div class="preview-metric"><div class="label">SCANNED BUT NOT ON INVENTORY</div><strong id="occupiedExtraCount">0</strong></div>
-      </div>
-      <div id="occupiedComparisonList" class="audit-comparison-list"></div>
-    </section>
 
-    <section class="card entry-card">
-      <div class="field-group">
+      <div class="field-group section-body">
         <label for="customerNameInput">Customer Name</label>
         <input id="customerNameInput" type="text" autocomplete="off" placeholder="OPTIONAL CUSTOMER NAME" />
       </div>
@@ -1613,14 +1623,6 @@
         <button id="addBtn" class="primary" type="submit">Enter</button>
       </form>
       <div id="status" class="status" role="status" aria-live="polite">Ready for first container/item.</div>
-      <section id="pendingScansPanel" class="pending-scans" aria-labelledby="pendingScansTitle" hidden>
-        <div class="pending-scans-heading">
-          <h3 id="pendingScansTitle" tabindex="-1">Pending Scans</h3>
-          <span id="pendingScansSummary" class="pending-scans-summary" role="status"></span>
-        </div>
-        <ul id="pendingScansList" class="pending-scans-list"></ul>
-        <button id="downloadPendingBackupBtn" type="button">Download Backup</button>
-      </section>
       <button id="toggleContainerKeyboardBtn" class="keyboard-toggle" type="button" aria-expanded="false" aria-controls="containerKeyboard">Show Keyboard</button>
       <div id="containerKeyboard" class="container-keyboard" aria-label="Container/Item number keyboard" hidden></div>
       <div class="unit-photo-panel">
@@ -1628,18 +1630,28 @@
         <input id="unitPhotoInput" type="file" accept="image/*" capture="environment" hidden />
         <div id="unitPhotoStatus" class="unit-photo-status">Photos are compressed before saving.</div>
       </div>
+    </details>
 
-      <details id="recentEntriesDetails" class="recent-panel collapsible-section" aria-label="Last 10 Entries">
-        <summary class="section-toggle">Last 10 Entries</summary>
-        <div class="section-body">
-          <div class="list-head">
-            <h3>Last 10 Entries</h3>
-            <span class="small" id="recentEntriesCount"></span>
-          </div>
-          <div id="recentEntriesList" class="recent-list"></div>
-        </div>
-      </details>
+    <div id="closedAuditStatus" role="status"></div>
+    <section id="pendingScansPanel" class="pending-scans" aria-labelledby="pendingScansTitle" hidden>
+      <div class="pending-scans-heading">
+        <h3 id="pendingScansTitle" tabindex="-1">Pending Scans</h3>
+        <span id="pendingScansSummary" class="pending-scans-summary" role="status"></span>
+      </div>
+      <ul id="pendingScansList" class="pending-scans-list"></ul>
+      <button id="downloadPendingBackupBtn" type="button">Download Backup</button>
     </section>
+
+    <details id="recentEntriesDetails" class="card recent-panel collapsible-section" aria-label="Last 10 Entries">
+      <summary class="section-toggle">Last 10 Entries</summary>
+      <div class="section-body">
+        <div class="list-head">
+          <h3>Last 10 Entries</h3>
+          <span class="small" id="recentEntriesCount"></span>
+        </div>
+        <div id="recentEntriesList" class="recent-list"></div>
+      </div>
+    </details>
 
       <div id="editPanel" class="edit-panel">
         <h3 id="editTitle">Edit Entry</h3>
@@ -2175,6 +2187,8 @@
 
     const addBtn = document.getElementById("addBtn");
     const auditDocumentTab = document.getElementById("auditDocumentTab");
+    const inventoryAuditTab = document.getElementById("inventoryAuditTab");
+    const closedAuditStatus = document.getElementById("closedAuditStatus");
     const downloadExcelCopyBtn = document.getElementById("downloadExcelCopyBtn");
     const finalExportBtn = document.getElementById("finalExportBtn");
     const saveCloudBtn = document.getElementById("saveCloudBtn");
@@ -2338,6 +2352,7 @@
 
     if (readLocalItem(ENTRY_MODE_KEY) === "true") {
       document.body.classList.add("entry-mode");
+      inventoryAuditTab.open = true;
     }
 
     function defaultSessionName() {
@@ -2905,9 +2920,12 @@
       return isValid(normalized) && !IGNORED_UPLOADED_UNIT_CODES.has(normalized);
     }
 
-    function setStatus(message, type) {
+    function setStatus(message, type, { scanOnly = false } = {}) {
       statusBox.textContent = normalizeUpperText(message);
       statusBox.className = "status" + (type ? " " + type : "");
+      // Document and cloud actions can finish while the scan form is collapsed.
+      closedAuditStatus.className = statusBox.className;
+      closedAuditStatus.textContent = inventoryAuditTab.open || scanOnly ? "" : statusBox.textContent;
     }
 
     function setContainerInputValue(value) {
@@ -6738,6 +6756,7 @@
       if (document.body.classList.contains("entry-mode")) {
         auditDocumentTab.open = false;
         importPanel.open = false;
+        inventoryAuditTab.open = true;
       }
       safeSetItem(ENTRY_MODE_KEY, document.body.classList.contains("entry-mode") ? "true" : "false");
       render();
@@ -6813,6 +6832,9 @@
 
     cloudPresetSelect.addEventListener("change", switchCloudPreset);
 
+    inventoryAuditTab.addEventListener("toggle", () => {
+      if (inventoryAuditTab.open) closedAuditStatus.textContent = "";
+    });
 
     reportDetails.addEventListener("toggle", () => {
       if (reportDetails.open && reportDirty) renderReport();
@@ -6905,10 +6927,11 @@
     reportAuditStorageProblem();
     openLocalAudit(activeCloudPresetKey).then(() => {
       restoreScanDraft(activeCloudPresetKey);
+      if (input.value || customerNameInput.value || notesInput.value) inventoryAuditTab.open = true;
       render();
       if (!reportAuditStorageProblem()) {
-        setStatus(input.value ? "Last draft restored. Check the code and press Enter to save it." : "Ready to scan.", "info");
-        input.focus();
+        setStatus(input.value ? "Last draft restored. Check the code and press Enter to save it." : "Ready to scan.", "info", { scanOnly: true });
+        if (inventoryAuditTab.open) input.focus();
       }
     });
   </script>

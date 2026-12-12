@@ -32,6 +32,8 @@ async function openInventory(page) {
 }
 
 async function scan(page, code) {
+  const audit = page.locator("#inventoryAuditTab");
+  if (await audit.getAttribute("open") === null) await audit.locator(":scope > summary").tap();
   await page.locator("#containerInput").fill(code);
   await page.locator("#addBtn").tap();
 }
@@ -97,6 +99,57 @@ test.beforeEach(async ({ context, page }) => {
   await openInventory(page);
 });
 
+test("Inventory Audit toggles totals and scan fields together without losing a draft", async ({ page }) => {
+  const toggle = page.locator("#auditDocumentTab + #inventoryAuditTab > summary");
+  const totals = page.locator("#occupiedExpectedCount");
+  const code = page.locator("#containerInput");
+  await expect(toggle).toHaveText("Inventory Audit");
+  await expect(totals).toBeHidden();
+  await expect(code).toBeHidden();
+  await expect(page.locator("#closedAuditStatus")).toBeHidden();
+  await toggle.tap();
+  await expect(totals).toBeVisible();
+  await page.locator("#customerNameInput").fill("Sample Customer");
+  await page.locator("#containerSize").selectOption("Crate");
+  await page.locator('label:has(input[value="Bad"])').tap();
+  await page.locator('label:has(input[value="Flat"])').tap();
+  await page.locator("#notesInput").fill("Check label");
+  await code.fill("QA0001");
+  await toggle.tap();
+  await expect(totals).toBeHidden();
+  await expect(code).toBeHidden();
+  await expect(page.locator("#status")).toBeHidden();
+  await expect(page.locator("#toggleContainerKeyboardBtn")).toBeHidden();
+  await expect(page.locator("#takeUnitPhotoBtn")).toBeHidden();
+  await expect(page.locator("#recentEntriesDetails > summary")).toBeVisible();
+  await expect(page.locator("#count")).toHaveText("0");
+
+  await toggle.press("Enter");
+  await expect(page.locator("#customerNameInput")).toHaveValue("SAMPLE CUSTOMER");
+  await expect(page.locator("#containerSize")).toHaveValue("Crate");
+  await expect(page.locator('input[name="containerCondition"]:checked')).toHaveValue("Bad");
+  await expect(page.locator('input[name="containerStatus"]:checked')).toHaveValue("Flat");
+  await expect(page.locator("#notesInput")).toHaveValue("CHECK LABEL");
+  await expect(code).toHaveValue("QA0001");
+  await page.reload();
+  await expect(code).toBeVisible();
+  await expect(code).toHaveValue("QA0001");
+  await page.locator("#addBtn").tap();
+  await expect(page.locator("#count")).toHaveText("1");
+  await toggle.tap();
+  await page.locator("#recentEntriesDetails > summary").tap();
+  await expect(page.locator("#recentEntriesList")).toContainText("QA0001");
+  await expect(code).toBeHidden();
+  await page.locator("#entryModeBtn").tap();
+  await expect(code).toBeVisible();
+  await expect(totals).toBeHidden();
+  await page.reload();
+  await expect(code).toBeVisible();
+  await page.locator("#entryModeBtn").tap();
+  await expect(totals).toBeVisible();
+  await expect(page.locator("#occupiedExtraCount")).toHaveText("1");
+});
+
 test("saves scans and recovers a failed scan in a new tab", async ({ context, page }) => {
   await scan(page, "QA0001");
   await expect(page.locator("#count")).toHaveText("1");
@@ -114,6 +167,8 @@ test("saves scans and recovers a failed scan in a new tab", async ({ context, pa
   });
   await scan(page, "QA0002");
   await expect(page.locator("#status")).toContainText(/scan not saved/i);
+  await page.locator("#inventoryAuditTab > summary").tap();
+  await expect(page.locator("#containerInput")).toBeHidden();
   await expect(page.locator("#count")).toHaveText("1");
   await expect(page.getByRole("button", { name: "Retry QA0002" })).toBeVisible();
 
@@ -131,8 +186,10 @@ test("saves scans and recovers a failed scan in a new tab", async ({ context, pa
 
 test("keeps both devices' unique scans and applies the selected deletion locally", async ({ page }) => {
   await page.locator("#saveCloudBtn").tap();
-  await expect(page.locator("#status")).toContainText(/nothing to save to cloud/i);
+  await expect(page.locator("#closedAuditStatus")).toBeVisible();
+  await expect(page.locator("#closedAuditStatus")).toContainText(/nothing to save to cloud/i);
   await scan(page, "QA0001");
+  await expect(page.locator("#closedAuditStatus")).toBeHidden();
   await expect(page.locator("#count")).toHaveText("1");
   await scan(page, "QA0002");
   await expect(page.locator("#count")).toHaveText("2");
@@ -196,7 +253,6 @@ test("keeps both devices' unique scans and applies the selected deletion locally
 });
 
 test("imports an audit and backup, downloads an Excel copy, and restores the final export", async ({ browser, page }, testInfo) => {
-  await expect(page.locator("#auditDocumentTab + section").getByRole("heading", { name: "Inventory Audit" })).toBeVisible();
   await expect(page.locator("#auditDocumentTab > summary")).toHaveText("Audit Document Upload/Download");
   await expect(page.locator("#chooseOccupiedFileBtn")).toBeHidden();
   await openAuditDocuments(page);
@@ -206,6 +262,9 @@ test("imports an audit and backup, downloads an Excel copy, and restores the fin
     ["Annex", [["Unit", "Type"], ["QA0002", "Pallet"]]]
   ]);
   await chooseFile(page, "#chooseOccupiedFileBtn", audit);
+  await expect(page.locator("#closedAuditStatus")).toContainText(/3 expected containers/i);
+  await page.locator("#inventoryAuditTab > summary").tap();
+  await expect(page.locator("#occupiedExpectedCount")).toBeVisible();
   await expect(page.locator("#occupiedExpectedCount")).toHaveText("3");
 
   const header = [

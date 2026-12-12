@@ -14,7 +14,7 @@ In GitHub, set the site's publishing source to **GitHub Actions** under **Settin
 
 ## Physical iPhone and iPad check
 
-On each device, open the live app in a fresh Safari Private tab and confirm it shows zero active entries. Enter `QA0001` as a sample scan, then open **Audit Document Upload/Download** and tap **Download Excel Copy**. Verify that editing stays unlocked.
+On each device, open the live app in a fresh Safari Private tab and confirm it shows zero active entries. Open **Inventory Audit** and type `QA0001`. Close and reopen the tab, confirm the code is still there, then tap **Enter** once. Open **Audit Document Upload/Download** and tap **Download Excel Copy**. Verify that editing stays unlocked.
 
 Open the downloaded workbook from Safari **Downloads** or the **Files** app. Confirm `QA0001` appears in **Scanned Units** using the device's workbook viewer. [Find downloads on iPhone or iPad](https://support.apple.com/en-us/102440)
 
